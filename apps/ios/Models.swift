@@ -46,6 +46,20 @@ struct PlaceVideoLink: Decodable, Identifiable {
     let tag: String?
     let creatorName: String?
     let thumbnailUrl: String?
+    let publishedAt: String?
+
+    var publishedDateLabel: String? {
+        guard let publishedAt else { return nil }
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let date = parser.date(from: publishedAt) ?? ISO8601DateFormatter().date(from: publishedAt)
+        guard let date else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        formatter.dateFormat = "yyyy年M月d日"
+        return "\(formatter.string(from: date)) 发布"
+    }
 
     var platformName: String {
         switch platform {

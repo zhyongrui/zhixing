@@ -27,6 +27,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>读取照片和视频的拍摄位置与日期以展示旅行足迹，并在你确认后更新收藏或删除所选项目。</string>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>snssdk1128</string>

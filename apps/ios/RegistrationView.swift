@@ -396,7 +396,7 @@ private struct AuthFormSheet: View {
     }
 }
 
-private struct RegistrationAvatar: View {
+struct RegistrationAvatar: View {
     let seed: String
     let photo: UIImage?
 

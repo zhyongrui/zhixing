@@ -9,9 +9,22 @@
 1. 用 Xcode 打开 `apps/ios/Zhixing.xcodeproj`，选择 `Zhixing` scheme 和已连接的 iPhone。
 2. 在 Target → Signing & Capabilities 中启用 Automatically manage signing，选择已登录且有开发团队权限的 Apple Developer Team。
 3. 确认 Bundle Identifier 是 `app.zhixing.ios`，Xcode 能为所选 Team 和这台设备取得有效的 provisioning profile。开发 profile 必须包含当前 iPhone 的 UDID。
-4. 如 Xcode 报“找不到开发团队/描述文件/设备不在 profile 中”，先修复 Apple ID、Team、设备注册或 profile，再安装。证书存在不代表该 App 和设备已有可用描述文件。
+4. 如 Xcode 报“找不到开发团队/描述文件/设备不在 profile 中”，先核对实际 Team、Bundle ID、设备注册和 profile，再安装。证书存在不代表该 App 和设备已有可用描述文件；证书名称里的字符串也不一定是本次构建使用的 Team ID。
 
-命令行构建可显式指定团队。不要照抄占位值；Team ID 必须和已配置的开发账号相符：
+开发证书显示名括号内的标识不一定等于 Team ID。遇到签名错误时，从 Xcode 的 Signing & Capabilities 和构建产物中的描述文件核对 Team，并确认描述文件包含连接的设备。
+
+profile 是临时开发描述文件，过期后必须让 Xcode 重新生成/更新 profile 并重新构建；到期时间也可能因自动签名刷新而变化。可以用以下命令检查本机证书和构建产物的实际签名信息：
+
+```sh
+# 可用的开发证书；括号内标识不能单独作为 DEVELOPMENT_TEAM 的依据
+security find-identity -v -p codesigning
+
+# 构建后读取 App 签名和内嵌 profile 的团队、名称、到期时间及设备列表
+codesign -dv --verbose=4 '/tmp/zhixing-device-build/Build/Products/Debug-iphoneos/知行.app' 2>&1 | rg '^(Identifier|TeamIdentifier)='
+security cms -D -i '/tmp/zhixing-device-build/Build/Products/Debug-iphoneos/知行.app/embedded.mobileprovision' | plutil -p - | rg 'TeamIdentifier|Name|ExpirationDate|ProvisionedDevices'
+```
+
+命令行构建可显式指定团队。通用情况下不要照抄占位值；Team ID 必须和 Xcode 中可用的开发团队及 profile 相符。可按下面命令构建：
 
 ```sh
 xcodebuild \
@@ -21,8 +34,8 @@ xcodebuild \
   -destination 'id=<当前 iPhone 的 UDID>' \
   -derivedDataPath /tmp/zhixing-device-build \
   CODE_SIGN_STYLE=Automatic \
-  DEVELOPMENT_TEAM='<Apple Developer Team ID>' \
-  APP_API_BASE='<已验证的手机可访问 API HTTPS 地址>' \
+  DEVELOPMENT_TEAM='<你的开发团队 ID>' \
+  APP_API_BASE='<已验证的 API HTTPS 地址>' \
   build
 ```
 
@@ -81,7 +94,7 @@ xcrun devicectl device process launch \
 
 登录令牌保存在 iOS Keychain 中。卸载 App 再安装**不保证**清除 Keychain 项；不能把卸载重装当成重置登录态的方法。
 
-当前代码支持仅 Debug 生效的启动参数 `--reset-session`。在 Xcode 的 Zhixing scheme → Run → Arguments Passed On Launch 中添加它，启动一次后会删除本地令牌，再移除该参数。Release 构建会忽略此参数。此操作只重置本机登录令牌，不会删除服务器账号，也不会修复 API 地址或签名问题。不要在真机上因登录页未出现而反复卸载，先判断是 Keychain 中仍有会话，还是 `/me` 网络请求失败。
+当前代码支持仅 Debug 生效的启动参数 `--reset-session`。在 Xcode 的 Zhixing scheme → Run → Arguments Passed On Launch 中添加它，启动一次后会删除本地令牌，并重置欢迎视频完成状态、顺序和播放页，再移除该参数。Release 构建会忽略此参数。此操作会重置本机登录和欢迎页状态，不会删除服务器账号，也不会修复 API 地址或签名问题。不要在真机上因登录页未出现而反复卸载，先判断是 Keychain 中仍有会话，还是 `/me` 网络请求失败。
 
 ## 安装后验证
 
@@ -94,7 +107,7 @@ xcrun devicectl device process launch \
 
 | 表现 | 先检查 |
 | --- | --- |
-| Xcode 找不到 Team 或 provisioning profile | Apple ID 登录状态、Team 权限、Bundle ID、设备 UDID 是否在开发 profile 中 |
+| Xcode 找不到 Team 或 provisioning profile | 对照 Xcode 中实际可用的 Team 与 Bundle ID；不要把证书显示名括号中的值直接当作 Team ID；确认设备 UDID 已包含在开发 profile 中，且 profile 未过期 |
 | App 打开但一直加载或提示 TLS error | 产物 `APIBase` 是否不是 localhost、域名/IP 是否当前有效、HTTPS 证书是否匹配且有效、手机网络是否能到达服务 |
 | 手机还停留在已登录状态 | Keychain 会跨卸载保留；用 Debug 的 `--reset-session` 启动一次 |
 | Safari `/health` 正常但 App 请求失败 | 确认安装的 `.app` 使用同一 API 地址，并查看 App 请求路径和服务器访问日志 |

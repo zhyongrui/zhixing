@@ -3,7 +3,7 @@ import Observation
 import Security
 import UIKit
 
-struct AccountUser: Decodable {
+struct AccountUser: Codable {
     let id: String
     let nickname: String
     let avatarSeed: String?
@@ -38,6 +38,7 @@ private struct SendResponse: Decodable {
 final class AccountSession {
     private static let keychainService = "app.zhixing.session"
     private static let keychainAccount = "token"
+    private static let cachedUserKey = "account.cachedUser"
 
     private(set) var user: AccountUser?
     private(set) var token: String?
@@ -50,6 +51,7 @@ final class AccountSession {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--reset-session") {
             try? Self.deleteToken()
+            UserDefaults.standard.removeObject(forKey: Self.cachedUserKey)
             for key in [WelcomeFlowPersistence.completedKey, WelcomeFlowPersistence.orderKey, WelcomeFlowPersistence.pageKey] {
                 UserDefaults.standard.removeObject(forKey: key)
             }
@@ -57,11 +59,17 @@ final class AccountSession {
         #endif
         guard let savedToken = try? Self.readToken() else { return }
         token = savedToken
+        if let data = UserDefaults.standard.data(forKey: Self.cachedUserKey) {
+            user = try? JSONDecoder().decode(AccountUser.self, from: data)
+        }
         do {
             user = try await APIClient.get("/me", bearer: savedToken)
+            Self.cacheUser(user)
         } catch APIError.badResponse(401) {
             try? Self.deleteToken()
             token = nil
+            user = nil
+            UserDefaults.standard.removeObject(forKey: Self.cachedUserKey)
         } catch {
             // A transient network error should not erase a valid local session.
         }
@@ -77,6 +85,7 @@ final class AccountSession {
         try Self.saveToken(response.token)
         token = response.token
         user = response.user
+        Self.cacheUser(user)
     }
 
     private struct RegisterBody: Encodable {
@@ -112,6 +121,7 @@ final class AccountSession {
         try Self.saveToken(response.token)
         token = response.token
         user = response.user
+        Self.cacheUser(user)
     }
 
     private struct PasswordBody: Encodable { let email: String; let password: String }
@@ -121,6 +131,7 @@ final class AccountSession {
         try Self.saveToken(response.token)
         token = response.token
         user = response.user
+        Self.cacheUser(user)
     }
 
     func sendPasswordResetCode(email: String) async throws {
@@ -131,6 +142,11 @@ final class AccountSession {
     func resetPassword(email: String, code: String, password: String) async throws {
         let _: SendResponse = try await APIClient.post(
             "/auth/password-reset", body: PasswordResetBody(email: email, code: code, password: password))
+    }
+
+    private static func cacheUser(_ user: AccountUser?) {
+        guard let user, let data = try? JSONEncoder().encode(user) else { return }
+        UserDefaults.standard.set(data, forKey: cachedUserKey)
     }
 
     private static func keychainQuery() -> [String: Any] {

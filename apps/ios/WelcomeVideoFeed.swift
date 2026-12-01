@@ -28,6 +28,8 @@ private struct WelcomeClip: Identifiable {
         .init(id: "rest", fileName: "rest_somewhere_new", fileExtension: "mp4"),
         .init(id: "travel-memory", fileName: "travel_extends_life", fileExtension: "mp4"),
         .init(id: "life-voice", fileName: "life_voice", fileExtension: "mp4"),
+        .init(id: "second-life", fileName: "second_life", fileExtension: "mp4"),
+        .init(id: "measure-world", fileName: "measure_the_world", fileExtension: "mp4"),
     ]
 
     static func loadOrCreateOrder() -> [WelcomeClip] {

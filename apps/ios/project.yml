@@ -41,6 +41,7 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: 知行
+        NSPhotoLibraryUsageDescription: 读取照片和视频的拍摄位置与日期以展示旅行足迹，并在你确认后更新收藏或删除所选项目。
         UIAppFonts:
           - Fonts/NotoSerifSC.ttf
         CFBundleShortVersionString: "0.1.0"

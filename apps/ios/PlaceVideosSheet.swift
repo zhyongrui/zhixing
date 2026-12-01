@@ -135,6 +135,12 @@ private struct VideoLinkCard: View {
                 }
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
+
+                if let publishedDate = link.publishedDateLabel ?? preview?.publishedDateLabel {
+                    Text(publishedDate)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -214,6 +220,7 @@ private struct VideoLinkCard: View {
 private struct BilibiliPreview {
     let imageURL: URL?
     let author: String?
+    let publishedDateLabel: String?
 
     static func load(for link: PlaceVideoLink) async -> Self? {
         guard link.platform == "BILIBILI", let url = link.destination,
@@ -233,7 +240,14 @@ private struct BilibiliPreview {
             let response = try JSONDecoder().decode(BilibiliResponse.self, from: data)
             guard response.code == 0, let video = response.data else { return nil }
             let image = video.pic.replacingOccurrences(of: "http://", with: "https://")
-            return Self(imageURL: URL(string: image), author: video.owner.name)
+            let publishedDateLabel = video.pubdate.map { timestamp in
+                let formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "zh_CN")
+                formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
+                formatter.dateFormat = "yyyy年M月d日"
+                return "\(formatter.string(from: Date(timeIntervalSince1970: TimeInterval(timestamp)))) 发布"
+            }
+            return Self(imageURL: URL(string: image), author: video.owner.name, publishedDateLabel: publishedDateLabel)
         } catch {
             return nil
         }
@@ -246,6 +260,7 @@ private struct BilibiliPreview {
         struct Video: Decodable {
             let pic: String
             let owner: Owner
+            let pubdate: Int64?
         }
 
         struct Owner: Decodable {

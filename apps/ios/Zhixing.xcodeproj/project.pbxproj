@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A11000000000000000000007 /* PhotoReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11000000000000000000008 /* PhotoReview.swift */; };
+		A11000000000000000000005 /* PhotoLibraryMap.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11000000000000000000006 /* PhotoLibraryMap.swift */; };
 		14FD0875B0B2B022BB60ED62 /* PlaceVideosSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = "TEMP_6A0665BA-D963-4E24-ACC4-68A3DA7B823D" /* PlaceVideosSheet.swift */; };
 		39D7BFC9529F8D27227BED90 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = "TEMP_4717E9B7-93F2-4BB9-81E9-58CDBE20C7B9" /* Models.swift */; };
 		3BB7D4FF88EF94124F63831B /* Fonts in Resources */ = {isa = PBXBuildFile; fileRef = 78B35E494C584978492075B3 /* Fonts */; };
@@ -23,6 +25,8 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		A11000000000000000000008 /* PhotoReview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoReview.swift; sourceTree = "<group>"; };
+		A11000000000000000000006 /* PhotoLibraryMap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibraryMap.swift; sourceTree = "<group>"; };
 		78B35E494C584978492075B3 /* Fonts */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Fonts; sourceTree = SOURCE_ROOT; };
 		4E6F8A0B3D2147A1B9C2D002 /* OnboardingVideos */ = {isa = PBXFileReference; lastKnownFileType = folder; path = OnboardingVideos; sourceTree = "<group>"; };
 		4E6F8A0B3D2147A1B9C2D004 /* WelcomeVideoFeed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WelcomeVideoFeed.swift; sourceTree = "<group>"; };
@@ -60,6 +64,8 @@
 		"TEMP_B0E25DCC-E32E-4AFC-AB3E-3E5884D58664" /* . */ = {
 			isa = PBXGroup;
 			children = (
+				A11000000000000000000006 /* PhotoLibraryMap.swift */,
+				A11000000000000000000008 /* PhotoReview.swift */,
 				"TEMP_03E54CE0-9C88-43FD-AE5F-6E9D8A1CF306" /* MapScreen.swift */,
 				"TEMP_6CC0E392-D050-4BB5-85AE-CCF240084A06" /* RegistrationView.swift */,
 				"TEMP_2A2A9000-2D82-4E5E-85F0-B9AC03153862" /* APIClient.swift */,
@@ -145,6 +151,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A11000000000000000000005 /* PhotoLibraryMap.swift in Sources */,
+				A11000000000000000000007 /* PhotoReview.swift in Sources */,
 				666FA5312BA68F4AD3D39248 /* APIClient.swift in Sources */,
 				FDAA34331FF9F60E9449B968 /* AccountSession.swift in Sources */,
 				E3374D68A12D4B8CD72D6994 /* BrandTheme.swift in Sources */,

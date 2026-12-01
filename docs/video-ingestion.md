@@ -4,6 +4,33 @@
 
 当前 iOS 仓库只包含客户端；生产地点、外链和管理接口仍由已有服务提供。服务地址与管理凭证以受控部署配置为准，不要把它们写进仓库，也不要把客户端的 `APP_API_BASE` 当成管理后台地址。
 
+## 管理权限从哪里取得
+
+本机没有 `.env` 或管理员令牌时，先检查**已经获授权的生产服务器**，不要据此断言无法入库，也不要要求用户重复提供视频资料。生产 Compose 从部署目录的 `.env.production` 读取 `ADMIN_TOKEN`；同一服务器上的 API 监听 `127.0.0.1:18787`（以当前 `compose.prod.yml` 为准）。可通过现有 SSH 授权登录，在服务器上确认该文件存在、`ADMIN_TOKEN` 已设置，再从服务器本机调用管理 API。令牌留在服务器，不复制到仓库、聊天或命令输出。
+
+操作前分别检查公开 HTTPS `/health` 和服务器本机管理接口。`/health` 成功只能证明服务可达；带令牌的 `GET /admin/links` 返回 200，才说明当前凭证可用于查重。可在服务器部署目录运行下面的只读探针，它只输出状态和外链数量：
+
+```sh
+python3 - <<'PY'
+import json
+import urllib.request
+from pathlib import Path
+
+lines = Path('.env.production').read_text().splitlines()
+raw = next(line.split('=', 1)[1].strip() for line in lines if line.startswith('ADMIN_TOKEN='))
+token = raw[1:-1] if len(raw) > 1 and raw[0] == raw[-1] and raw[0] in ('"', "'") else raw
+request = urllib.request.Request(
+    'http://127.0.0.1:18787/admin/links',
+    headers={'Authorization': 'Bearer ' + token},
+)
+with urllib.request.urlopen(request, timeout=10) as response:
+    links = json.load(response)['items']
+    print('管理接口状态:', response.status, '外链数:', len(links))
+PY
+```
+
+确认有权操作后，继续按下文查地点、按**平台视频 ID**查外链、核对封面和分类、写入、复查。若服务器 SSH 或管理接口确实无法访问，才记录具体失败环节并请用户恢复相应权限；不要把本地配置缺失当作生产服务不可用。服务器环境变量若改动过，先核对正在运行的 API 使用的是同一部署配置。
+
 ## 发布标准
 
 一条视频只有同时满足以下条件才算完成入库：
@@ -12,9 +39,13 @@
 2. 使用视频的标准 HTTPS 地址：哔哩哔哩 `https://www.bilibili.com/video/BV.../`；抖音 `https://www.douyin.com/video/<数字 ID>`。
 3. 标题是可读的纯文本；作者昵称与视频所属平台一致；真实封面是可访问的 HTTPS 图片。
 4. 地点名称、层级、父级和地图坐标正确；没有重复地点或重复视频。
-5. 公开地点详情返回这些字段，手机上的卡片能显示封面和作者，点击能打开对应视频。
+5. 公开地点详情返回这些字段，手机上的卡片能显示封面和作者；发布时间核实时显示日期，点击能打开对应视频。
 
-接口虽然允许 `creatorName` 和 `thumbnailUrl` 留空，日常发布不能因此省略。当前 iOS 会尝试在线补取哔哩哔哩视频的封面和作者；抖音没有这个补取逻辑，缺封面就会显示默认图标。为了让两种平台的卡片稳定一致，**两个平台入库时都填写作者与封面**。拿不到可信封面时先记为待处理，不要把默认图标当作完成状态。
+接口虽然允许 `creatorName`、`thumbnailUrl` 和 `publishedAt` 留空，日常发布不能因此省略前两项。当前 iOS 会尝试在线补取哔哩哔哩视频的封面和作者；抖音没有这个补取逻辑，缺封面就会显示默认图标。为了让两种平台的卡片稳定一致，**两个平台入库时都填写作者与封面**。拿不到可信封面时先记为待处理，不要把默认图标当作完成状态。
+
+`publishedAt` 记录平台标示的视频发布时间（不是拍摄日期，也不是入库日期）。新增抖音链接时，API 会读取公开视频页的描述字段并自动写入发布时间；短链会先跟随抖音自身跳转。页面没有提供日期或暂时无法访问时保留为空，客户端不显示日期。已有数据可用批量补齐命令重试，无需人工抄录。
+
+页面仅给出发布日期而没有时分秒时，可将当天 `00:00:00+08:00` 写入 `publishedAt`，只把它当作**日期精度**的记录；接口返回的 UTC 时间可能显示为前一天 16:00，客户端按中国时区展示仍是原发布日期。不得把这个占位时间解释为视频实际发布时刻。
 
 ## 1. 建立候选清单
 
@@ -91,11 +122,17 @@ https://api.bilibili.com/x/web-interface/view?bvid=<BV号>
 | 查地点与标签 | `GET /places`, `GET /admin/link-tags` | 复用地点 ID；取得已有标签的 `tagId` |
 | 建地点 | `POST /admin/places` | `name`, `level`, `lat`, `lng`, `parentId` 或 `ancestors` |
 | 修正地点 | `PATCH /admin/places/:id` | 名称、层级、坐标、父级等需要修正的字段 |
-| 建外链 | `POST /admin/places/:id/links` | `platform`, `title`, `url`, `creatorName`, `thumbnailUrl`, `sortOrder`, `tagId` |
+| 建外链 | `POST /admin/places/:id/links` | `platform`, `title`, `url`, `creatorName`, `thumbnailUrl`, `publishedAt`, `sortOrder`, `tagId` |
 | 修正外链 | `PATCH /admin/links/:id` | 仅传需要修改的字段 |
 | 删除失效外链 | `DELETE /admin/links/:id` | 删除前确认链接确实失效或关联错误 |
 | 查重与复查 | `GET /admin/links`, `GET /admin/places/:id/links` | 管理端需要令牌 |
 | 公开验证 | `GET /places/:id`, `GET /places/pins` | 检查实际下发给客户端的数据 |
+
+给已有抖音外链补齐页面公开的发布时间（只更新 `publishedAt` 为空的记录；API 服务器的 `.env` / `DATABASE_URL` 必须指向目标数据库）：
+
+```sh
+pnpm --filter @zhixing/api backfill:douyin-published-at
+```
 
 管理 API 要求外链地址和封面地址为 HTTPS；标题最多 100 字、作者最多 100 字、视频 URL 最多 500 字、封面 URL 最多 1000 字。`tagId` 是标签 ID，不是标签名称。校验允许作者、封面和标签为空；本流程的发布标准更严格。错误数据优先用 `PATCH` 修正，别通过再建一条来“覆盖”。视频失效或位置明显错误时在核实后删除外链；地点删除没有对应的日常管理接口，错误地点要单独确认是否有关联内容再处理。
 
