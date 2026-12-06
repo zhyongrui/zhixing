@@ -6,9 +6,9 @@
 
 ## 管理权限从哪里取得
 
-本机没有 `.env` 或管理员令牌时，先检查**已经获授权的生产服务器**，不要据此断言无法入库，也不要要求用户重复提供视频资料。生产 Compose 从部署目录的 `.env.production` 读取 `ADMIN_TOKEN`；同一服务器上的 API 监听 `127.0.0.1:18787`（以当前 `compose.prod.yml` 为准）。可通过现有 SSH 授权登录，在服务器上确认该文件存在、`ADMIN_TOKEN` 已设置，再从服务器本机调用管理 API。令牌留在服务器，不复制到仓库、聊天或命令输出。
+本机没有 `.env` 或管理员令牌时，先检查**已经获授权的生产服务器**，不要据此断言无法入库，也不要要求用户重复提供视频资料。生产 Compose 从部署目录的 `.env.production` 读取 `ADMIN_TOKEN`；同一服务器上的 API 监听 `127.0.0.1:18787`（以当前正在运行的容器 `docker inspect zhixing-api-1` 中的 `com.docker.compose.project.working_dir` 及 `compose.prod.yml` 为准）。可通过现有 SSH 授权登录，在服务器上确认该文件存在、`ADMIN_TOKEN` 已设置，再从服务器本机调用管理 API。令牌留在服务器，不复制到仓库、聊天或命令输出。
 
-操作前分别检查公开 HTTPS `/health` 和服务器本机管理接口。`/health` 成功只能证明服务可达；带令牌的 `GET /admin/links` 返回 200，才说明当前凭证可用于查重。可在服务器部署目录运行下面的只读探针，它只输出状态和外链数量：
+操作前分别检查**当前有效的公开 HTTPS 入口**（`/health`、`/places`、`/places/pins`）和服务器本机管理接口。注意：服务器的 Nginx 目录（如 `/etc/nginx/sites-enabled/`）里可能同时保留已过期的旧域名配置和现行 IP-HTTPS 配置，**不要凭文件名或旧域名假设公开入口**，必须实测确认当前实际返回 `{"ok":true}` 且能正常返回地点列表的 HTTPS 地址，再将其用于后续公开复查。`/health` 成功只能证明服务可达；带令牌的 `GET /admin/links` 返回 200，才说明当前凭证可用于查重。可在服务器部署目录运行下面的只读探针，它只输出状态和外链数量：
 
 ```sh
 python3 - <<'PY'
@@ -83,6 +83,8 @@ https://api.bilibili.com/x/web-interface/view?bvid=<BV号>
 确认响应 `code == 0`、BV 号与目标一致，再使用这些字段。封面若以 `http://` 开头，换成可用的 `https://` 地址并验证图片。接口失败时打开原视频页核对，不要用搜索摘要猜作者或封面。
 
 ### 抖音
+
+先确认本机网络/代理分流：若代理处于全局海外模式（如 Clash `global` 模式），抖音主页和视频页容易触发海外风控、默认 `+1` 区号登录弹窗或作品列表报「服务异常，重新刷新拉取数据」。抓取前先切换为规则模式，并确认 `douyin.com`、`iesdouyin.com`、`douyinpic.com` 走国内直连（`DIRECT`）。
 
 先用标准视频地址在浏览器中打开，核对页面标题、作者和视频 ID。抖音普通 `curl` 可能只返回反爬脚本；上次遗漏封面正是因为停在了这一步。当前浏览器渲染后的页面提供 `lark:url:video_cover_image_url` 元数据，可用于取得封面。例如在装有 Microsoft Edge 的 Mac 上：
 
