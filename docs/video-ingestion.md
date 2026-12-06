@@ -8,7 +8,7 @@
 
 本机没有 `.env` 或管理员令牌时，先检查**已经获授权的生产服务器**，不要据此断言无法入库，也不要要求用户重复提供视频资料。生产 Compose 从部署目录的 `.env.production` 读取 `ADMIN_TOKEN`；同一服务器上的 API 监听 `127.0.0.1:18787`（以当前正在运行的容器 `docker inspect zhixing-api-1` 中的 `com.docker.compose.project.working_dir` 及 `compose.prod.yml` 为准）。可通过现有 SSH 授权登录，在服务器上确认该文件存在、`ADMIN_TOKEN` 已设置，再从服务器本机调用管理 API。令牌留在服务器，不复制到仓库、聊天或命令输出。
 
-操作前分别检查**当前有效的公开 HTTPS 入口**（`/health`、`/places`、`/places/pins`）和服务器本机管理接口。注意：服务器的 Nginx 目录（如 `/etc/nginx/sites-enabled/`）里可能同时保留已过期的旧域名配置和现行 IP-HTTPS 配置，**不要凭文件名或旧域名假设公开入口**，必须实测确认当前实际返回 `{"ok":true}` 且能正常返回地点列表的 HTTPS 地址，再将其用于后续公开复查。`/health` 成功只能证明服务可达；带令牌的 `GET /admin/links` 返回 200，才说明当前凭证可用于查重。可在服务器部署目录运行下面的只读探针，它只输出状态和外链数量：
+操作前分别检查**当前有效的公开 HTTPS 入口**（`/health`、`/places`、`/places/pins`）和服务器本机管理接口。注意：旧域名 `api.pinyu.cc`（对应历史配置 `sites-available/zhixing`）**已废弃**，不要再使用或尝试连通它；应以服务器上当前启用的 `zhixing-ip` 配置为准，并实测确认该 HTTPS 地址能正常返回 `/health`（`{"ok":true}`）以及 `/places`、`/places/pins` 地点数据，再将其用于后续公开复查。`/health` 成功只能证明服务可达；带令牌的 `GET /admin/links` 返回 200，才说明当前凭证可用于查重。可在服务器部署目录运行下面的只读探针，它只输出状态和外链数量：
 
 ```sh
 python3 - <<'PY'
