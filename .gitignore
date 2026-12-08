@@ -8,6 +8,11 @@ DerivedData/
 *.env.*
 !*.env.example
 *.local.xcconfig
+
+# Ingestion runtime secrets / state (server copies these under /opt/zhixing/ingestion/)
+tools/ingestion/cookies/*.txt
+tools/ingestion/state.json
+tools/ingestion/logs/
 *.xcuserstate
 xcuserdata/
 *.xccheckout

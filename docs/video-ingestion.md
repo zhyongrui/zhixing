@@ -148,3 +148,51 @@ pnpm --filter @zhixing/api backfill:douyin-published-at
 - 在手机上点开目标地点，确认卡片有真实封面和作者；点击抖音标准地址时优先进入抖音 App，哔哩哔哩链接打开目标视频。数据修正后退出该地点再进入即可重新拉取；只有改了客户端界面才需要重新构建和安装。
 
 最后向用户汇报已入库的视频及地点、待核实项和失效/404 项，分别说明数量和原因。批量账号分析需要同时报告主页作品数与实际检查数；没有逐条检查到的作品不能计入“已完成”。
+
+## 7. 每日博主增量扫描
+
+生产机在 `/opt/zhixing/ingestion/` 运行无人值守增量扫描：对 `watchlist.json` 中的已入库博主拉新作品；**标题同时具备旅行信号且能匹配现有地点库地名的自动入库**；旅行向但地点不清、匹配不上已有地点、或封面校验失败的写入当日日志，**不自动新建地点**。
+
+### 目录
+
+| 路径 | 用途 |
+| --- | --- |
+| `/opt/zhixing/ingestion/scan_creators.py` | 主程序（仓库源文件：`tools/scan_creators.py`） |
+| `/opt/zhixing/ingestion/watchlist.json` | 监控博主名单 |
+| `/opt/zhixing/ingestion/cookies/bilibili.txt` | B 站 Cookie（权限 `600`，勿提交仓库） |
+| `/opt/zhixing/ingestion/cookies/douyin.txt` | 抖音 Cookie（权限 `600`，勿提交仓库） |
+| `/opt/zhixing/ingestion/state.json` | 各博主上次扫到的最新视频 ID |
+| `/opt/zhixing/ingestion/logs/YYYY-MM-DD.md` | 当日报告 |
+| `/opt/zhixing/ingestion/logs/latest.md` | 指向最近一次报告 |
+
+查看最近结果：
+
+```sh
+ssh root@<生产机> 'cat /opt/zhixing/ingestion/logs/latest.md'
+```
+
+### 行为
+
+- 查重：管理端 `GET /admin/links`，按 BV 号或抖音数字 ID。
+- 地点：`GET /places/pins`，标题命中已有 `name`（长名优先）才入库。
+- 封面：入库前 HEAD/GET 校验为图片 HTTPS。
+- 标签：旅行记录 `tagId`（部署环境变量 `ZHIXING_TRAVEL_TAG_ID` 可覆盖）。
+- 抖音比 B 站更依赖 Cookie；失败只记入「失败」节，不阻断 B 站扫描。
+
+### Cron
+
+服务器 crontab 示例（每天北京时间 09:30）：
+
+```cron
+30 9 * * * cd /opt/zhixing/ingestion && /usr/bin/python3 /opt/zhixing/ingestion/scan_creators.py >> /opt/zhixing/ingestion/logs/cron.log 2>&1
+```
+
+手动试跑（不写库、不改 state）：
+
+```sh
+python3 /opt/zhixing/ingestion/scan_creators.py --dry-run
+```
+
+### Cookie 续期
+
+日志出现「cookie 可能失效」时：本机浏览器登录对应站点 → 复制 Cookie 覆盖服务器上的 `cookies/*.txt` → 再跑一次扫描。说明见 `tools/ingestion/cookies/README.md`。

@@ -1,0 +1,46 @@
+{
+  "creators": [
+    {
+      "id": "bilibili:kerrydowdle",
+      "platform": "BILIBILI",
+      "creatorName": "KerryDowdle",
+      "mid": 1711522882,
+      "home": "https://space.bilibili.com/1711522882"
+    },
+    {
+      "id": "bilibili:daoyueshe",
+      "platform": "BILIBILI",
+      "creatorName": "盗月社食遇记",
+      "mid": 99157282,
+      "home": "https://space.bilibili.com/99157282"
+    },
+    {
+      "id": "bilibili:yingshijufeng",
+      "platform": "BILIBILI",
+      "creatorName": "影视飓风",
+      "mid": 946974,
+      "home": "https://space.bilibili.com/946974"
+    },
+    {
+      "id": "douyin:fangqi",
+      "platform": "DOUYIN",
+      "creatorName": "房琪kiki",
+      "sec_uid": "MS4wLjABAAAAHAlF09yQrLMxW8wyJUO0NGlrsE7O0_9yTki_BkZM16g",
+      "home": "https://www.douyin.com/user/MS4wLjABAAAAHAlF09yQrLMxW8wyJUO0NGlrsE7O0_9yTki_BkZM16g"
+    },
+    {
+      "id": "douyin:xiaoshu",
+      "platform": "DOUYIN",
+      "creatorName": "小姝",
+      "sec_uid": "MS4wLjABAAAAUM1Pa_1rTNVwmMxzDVcPfZRcgYupQu9Pf8HmK9DlmEw",
+      "home": "https://www.douyin.com/user/MS4wLjABAAAAUM1Pa_1rTNVwmMxzDVcPfZRcgYupQu9Pf8HmK9DlmEw"
+    },
+    {
+      "id": "douyin:huangzixin",
+      "platform": "DOUYIN",
+      "creatorName": "黄子心",
+      "sec_uid": "MS4wLjABAAAA7SwIYjWdXpwE2zr5c9PTTaz9IqL72eDpBKeiCuIORqA",
+      "home": "https://www.douyin.com/user/MS4wLjABAAAA7SwIYjWdXpwE2zr5c9PTTaz9IqL72eDpBKeiCuIORqA"
+    }
+  ]
+}
