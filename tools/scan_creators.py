@@ -227,9 +227,22 @@ def fetch_bilibili(mid: int, cookie: str, since_id: str | None, limit: int = 40)
     while len(out) < limit and pn <= 5:
         qs = bilibili_sign({"mid": mid, "ps": 30, "pn": pn, "order": "pubdate"}, mixin)
         url = "https://api.bilibili.com/x/space/wbi/arc/search?" + qs
-        data = http_get_json(url, cookie=cookie, referer=f"https://space.bilibili.com/{mid}")
-        if data.get("code") != 0:
-            raise RuntimeError(f"Bilibili API code={data.get('code')} msg={data.get('message')}")
+        data = None
+        last_err = None
+        for attempt in range(3):
+            data = http_get_json(url, cookie=cookie, referer=f"https://space.bilibili.com/{mid}")
+            if data.get("code") == 0:
+                break
+            last_err = f"Bilibili API code={data.get('code')} msg={data.get('message')}"
+            if data.get("code") in (-352, -412, 412):
+                time.sleep(1.5 * (attempt + 1))
+                mixin = bilibili_mixin_key(cookie)
+                qs = bilibili_sign({"mid": mid, "ps": 30, "pn": pn, "order": "pubdate"}, mixin)
+                url = "https://api.bilibili.com/x/space/wbi/arc/search?" + qs
+                continue
+            raise RuntimeError(last_err)
+        if not data or data.get("code") != 0:
+            raise RuntimeError(last_err or "Bilibili API failed")
         vlist = data["data"]["list"]["vlist"]
         if not vlist:
             break
@@ -434,6 +447,7 @@ def run(base: Path, dry_run: bool = False, limit: int = 40) -> int:
         key = creator.get("id") or f"{platform}:{name}"
         since = (state.get(key) or {}).get("latest_id")
         print(f"SCAN {platform} {name} since={since or '-'}", flush=True)
+        time.sleep(1.2)
         try:
             if platform == "BILIBILI":
                 mid = int(creator["mid"])

@@ -196,3 +196,17 @@ python3 /opt/zhixing/ingestion/scan_creators.py --dry-run
 ### Cookie 续期
 
 日志出现「cookie 可能失效」时：本机浏览器登录对应站点 → 复制 Cookie 覆盖服务器上的 `cookies/*.txt` → 再跑一次扫描。说明见 `tools/ingestion/cookies/README.md`。
+
+### 真正无人值守自动入库还缺什么
+
+当前 cron + `scan_creators.py` **链路已部署**，分类/查重/封面校验/写日志也齐；卡住点是**生产机拿不到完整登录态**，拉作品列表会空或报错（B 站常见 `-352`，抖音常见空列表）。
+
+| 缺口 | 说明 | 怎么补 |
+| --- | --- | --- |
+| **完整 Cookie（硬性）** | `document.cookie` / 普通导出往往缺 **HttpOnly** 字段。B 站至少要有 `SESSDATA`（及常用的 `bili_jct`、`DedeUserID`）；抖音至少要有 `sessionid`（或等价会话字段，如 `sessionid_ss` / `sid_guard`）。没有这些，服务器侧 API 等同未登录。 | 用能导出 HttpOnly 的方式（浏览器扩展 Netscape 导出、DevTools Application 面板复制含 HttpOnly 的项，或本机已登录会话的桥接），写入 `/opt/zhixing/ingestion/cookies/*.txt`，`chmod 600`。 |
+| **Cookie 保鲜** | 会话会过期；过期后 cron 仍会跑，但入库数为 0，只在日志「失败」里提示。 | 约定续期节奏（例如每周检查 `logs/latest.md`）；失效后按上一节覆盖 cookie 并手动试跑一次。 |
+| **可选：浏览器桥接** | 若不愿把完整 cookie 长期放服务器：在已登录的本机/Cursor 浏览器里 `credentials:"include"` 拉作品 JSON，再 SSH 调 `POST /admin/places/:id/links` 入库（2026-12-09 已这样跑通）。 | 适合人工触发或本机定时；**不能替代**服务器 cron 的无人值守，除非再做成常驻本机 agent。 |
+| **地点库覆盖** | 旅行向但标题对不上已有 `places/pins` 地名的只进「待核实」，**不会自动建点**（如斐济、北极、凉州/武威等）。 | 人工确认后补地点，或下次扫描时已有对应 `name` 再入库。 |
+| **部署同步** | 仓库里改了 `tools/scan_creators.py` 后，需拷到生产机 `/opt/zhixing/ingestion/scan_creators.py` 才生效。 | `scp`/`rsync` 部署后再看 cron 日志。 |
+
+**验收标准（自动入库算真正可用）：** 连续若干天 `logs/YYYY-MM-DD.md` 能扫到 B 站与抖音新作；明确匹配的进入「已入库」；cookie 失效时「失败」节有可读提示且不误删已有外链。
