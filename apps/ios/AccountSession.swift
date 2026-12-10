@@ -49,6 +49,10 @@ final class AccountSession {
     func restore() async {
         defer { restoring = false }
         #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--reset-photo-zoom-practice") {
+            UserDefaults.standard.set(0, forKey: "photoGalleryZoomPracticeStep")
+            UserDefaults.standard.set(0, forKey: "photoGallerySwipePracticeStep")
+        }
         if ProcessInfo.processInfo.arguments.contains("--reset-session") {
             try? Self.deleteToken()
             UserDefaults.standard.removeObject(forKey: Self.cachedUserKey)

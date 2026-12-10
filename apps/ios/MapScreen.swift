@@ -257,8 +257,8 @@ private struct PlaceMap: UIViewRepresentable {
             scale.leadingAnchor.constraint(equalTo: map.safeAreaLayoutGuide.leadingAnchor, constant: 16),
             scale.bottomAnchor.constraint(equalTo: map.safeAreaLayoutGuide.bottomAnchor, constant: -42)
         ])
-        map.register(MKMarkerAnnotationView.self,
-                     forAnnotationViewWithReuseIdentifier: MKMapViewDefaultAnnotationViewReuseIdentifier)
+        map.register(GlassPlaceAnnotationView.self,
+                     forAnnotationViewWithReuseIdentifier: GlassPlaceAnnotationView.reuseIdentifier)
         map.register(MKMarkerAnnotationView.self,
                      forAnnotationViewWithReuseIdentifier: MKMapViewDefaultClusterAnnotationViewReuseIdentifier)
         map.register(VideoClusterAnnotationView.self,
@@ -328,12 +328,10 @@ private struct PlaceMap: UIViewRepresentable {
             }
             guard let annotation = annotation as? PlaceAnnotation else { return nil }
             let view = mapView.dequeueReusableAnnotationView(
-                withIdentifier: MKMapViewDefaultAnnotationViewReuseIdentifier,
+                withIdentifier: GlassPlaceAnnotationView.reuseIdentifier,
                 for: annotation
-            ) as! MKMarkerAnnotationView
+            ) as! GlassPlaceAnnotationView
             view.canShowCallout = false
-            view.markerTintColor = UIColor(layer == .knowledge ? BrandTheme.cinnabar : BrandTheme.pine)
-            view.glyphImage = UIImage(systemName: layer == .knowledge ? "play.fill" : "figure.walk")
             view.clusteringIdentifier = layer == .knowledge ? "videos" : "footprints"
             view.accessibilityLabel = layer == .knowledge ? "\(annotation.place.name)，视频" : "\(annotation.place.name)，我的足迹"
             return view
@@ -390,6 +388,69 @@ private struct PlaceMap: UIViewRepresentable {
     }
 }
 
+final class GlassCountBadgeView: UILabel {
+    private let digitSheen = CAGradientLayer()
+    private let digitMask = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        font = .monospacedDigitSystemFont(ofSize: 15, weight: .heavy)
+        textColor = UIColor.white.withAlphaComponent(0.35)
+        textAlignment = .center
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.65
+        layer.shadowRadius = 2
+        layer.shadowOffset = CGSize(width: 0, height: 1)
+        digitSheen.colors = [UIColor.white.withAlphaComponent(0.98).cgColor,
+                             UIColor.white.withAlphaComponent(0.35).cgColor,
+                             UIColor.white.withAlphaComponent(0.9).cgColor]
+        digitSheen.locations = [0, 0.58, 1]
+        digitMask.font = font
+        digitMask.textAlignment = .center
+        digitSheen.mask = digitMask.layer
+        layer.addSublayer(digitSheen)
+        isAccessibilityElement = false
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var text: String? {
+        didSet { digitMask.text = text }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        digitSheen.frame = bounds
+        digitMask.frame = bounds
+    }
+
+    var textWidth: CGFloat { intrinsicContentSize.width }
+}
+
+private final class WaterDropImageView: UIImageView {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        image = UIImage(named: "MapWaterDrops")
+        contentMode = .scaleAspectFit
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
+private final class GlassPlaceAnnotationView: MKAnnotationView {
+    static let reuseIdentifier = "GlassPlace"
+
+    override init(annotation: MKAnnotation?, reuseIdentifier: String?) {
+        super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
+        frame = CGRect(x: 0, y: 0, width: 48, height: 48)
+        centerOffset = CGPoint(x: 0, y: -8)
+        collisionMode = .circle
+        addSubview(WaterDropImageView(frame: bounds))
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
 private final class VideoClusterAnnotationView: MKAnnotationView {
     static let reuseIdentifier = "VideoCluster"
 
@@ -398,7 +459,8 @@ private final class VideoClusterAnnotationView: MKAnnotationView {
     override init(annotation: MKAnnotation?, reuseIdentifier: String?) {
         super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
         // MapKit draws a count inside native cluster markers even when a glyph is set.
-        image = Self.playPin
+        frame = CGRect(x: 0, y: 0, width: 48, height: 48)
+        addSubview(WaterDropImageView(frame: bounds))
         centerOffset = CGPoint(x: 0, y: -16)
         collisionMode = .circle
         isAccessibilityElement = true
@@ -406,14 +468,11 @@ private final class VideoClusterAnnotationView: MKAnnotationView {
         accessibilityHint = "轻点放大地图或选择地点"
         clipsToBounds = false
 
-        countBadge.backgroundColor = UIColor(BrandTheme.pineDeep)
-        countBadge.textColor = .white
-        countBadge.font = .monospacedDigitSystemFont(ofSize: 10, weight: .bold)
+        countBadge.font = .monospacedDigitSystemFont(ofSize: 9, weight: .heavy)
+        countBadge.textColor = UIColor(BrandTheme.cinnabar)
         countBadge.textAlignment = .center
-        countBadge.layer.cornerRadius = 9
-        countBadge.layer.borderWidth = 1
-        countBadge.layer.borderColor = UIColor.white.cgColor
-        countBadge.clipsToBounds = true
+        countBadge.adjustsFontSizeToFitWidth = true
+        countBadge.minimumScaleFactor = 0.7
         countBadge.isAccessibilityElement = false
         addSubview(countBadge)
     }
@@ -423,17 +482,14 @@ private final class VideoClusterAnnotationView: MKAnnotationView {
     }
 
     func setPlaceCount(_ count: Int) {
-        countBadge.text = count.formatted()
+        countBadge.text = count > 99 ? "99+" : String(count)
         accessibilityLabel = "\(count) 个视频地点"
         setNeedsLayout()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let height: CGFloat = 18
-        let width = max(height, ceil(countBadge.intrinsicContentSize.width) + 8)
-        countBadge.frame = CGRect(x: bounds.maxX - width + 6, y: bounds.minY - 5,
-                                  width: width, height: height)
+        countBadge.frame = CGRect(x: 30, y: 3, width: 14, height: 12)
         bringSubviewToFront(countBadge)
     }
 
@@ -441,28 +497,6 @@ private final class VideoClusterAnnotationView: MKAnnotationView {
         super.point(inside: point, with: event) || countBadge.frame.contains(point)
     }
 
-    private static let playPin = UIGraphicsImageRenderer(size: CGSize(width: 34, height: 38)).image { renderer in
-        let pin = UIBezierPath(arcCenter: CGPoint(x: 17, y: 16), radius: 13,
-                               startAngle: .pi * 0.66, endAngle: .pi * 2.34, clockwise: true)
-        pin.addQuadCurve(to: CGPoint(x: 17, y: 32), controlPoint: CGPoint(x: 20, y: 29))
-        pin.addQuadCurve(to: CGPoint(x: 10.7, y: 27.4), controlPoint: CGPoint(x: 14, y: 29))
-        pin.close()
-
-        let context = renderer.cgContext
-        context.saveGState()
-        context.setShadow(offset: CGSize(width: 0, height: 1), blur: 2, color: UIColor.black.withAlphaComponent(0.25).cgColor)
-        UIColor(BrandTheme.cinnabar).setFill()
-        pin.fill()
-        context.restoreGState()
-        UIColor.white.setStroke()
-        pin.lineWidth = 2
-        pin.lineJoinStyle = .round
-        pin.stroke()
-
-        UIImage(systemName: "play.fill")?
-            .withTintColor(.white, renderingMode: .alwaysOriginal)
-            .draw(in: CGRect(x: 12, y: 9, width: 12, height: 14))
-    }
 }
 
 private final class PlaceAnnotation: NSObject, MKAnnotation {

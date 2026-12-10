@@ -4,7 +4,6 @@ import Observation
 import Photos
 import SwiftUI
 import UIKit
-
 struct PhotoMapItem: Identifiable, Sendable, Equatable, Codable {
     let id: String
     let date: Date?
@@ -35,7 +34,6 @@ struct PhotoMapItem: Identifiable, Sendable, Equatable, Codable {
         CLLocationCoordinate2D(latitude: lat, longitude: lng)
     }
 }
-
 extension PhotoMapItem {
     private enum CodingKeys: String, CodingKey {
         case id, date, lat, lng, isVideo, duration, modifiedAt, isFavorite, pixelWidth, pixelHeight
@@ -105,6 +103,8 @@ final class PhotoLibraryMapModel {
         guard !Task.isCancelled else { return }
         self.items = items
         phase = .loaded
+        let preload = Task { await thumbnails.preload(items.prefix(24)) }
+        defer { preload.cancel() }
         for await change in changes {
             let updated = await index.apply(change)
             guard !Task.isCancelled else { return }
@@ -287,8 +287,9 @@ struct PhotoLibraryMapScreen: View {
         .sheet(item: $selectedItems) { selection in
             PhotoGallerySheet(items: model.items.filter { selection.itemIDs.contains($0.id) },
                               review: review, thumbnailCache: model.thumbnails)
-                .presentationDetents([.medium, .large])
+                .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
+                .task { await model.thumbnails.preload(selection.items.prefix(12)) }
         }
         .sheet(isPresented: $showsReviewManager) { PhotoReviewManager(store: review) }
         .alert("整理记录", isPresented: Binding(get: { review.storageError != nil }, set: { if !$0 { review.storageError = nil } })) {
@@ -585,6 +586,12 @@ private final class PhotoMapAnnotation: NSObject, MKAnnotation {
 
 private final class PhotoMapAnnotationView: MKAnnotationView {
     static let reuseIdentifier = "photo-map-annotation"
+    private let glassFrame = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+    private let frameEdge = CAGradientLayer()
+    private let edgeMask = CAShapeLayer()
+    private let darkEdge = CAShapeLayer()
+    private let frameFill = CAGradientLayer()
+    private let fillMask = CAShapeLayer()
     private let thumbnail = UIImageView()
     private let countBadge = UILabel()
     private let durationBadge = UILabel()
@@ -595,20 +602,58 @@ private final class PhotoMapAnnotationView: MKAnnotationView {
 
     override init(annotation: MKAnnotation?, reuseIdentifier: String?) {
         super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
-        frame = CGRect(x: 0, y: 0, width: 50, height: 50)
+        frame = CGRect(x: 0, y: 0, width: 56, height: 56)
         centerOffset = CGPoint(x: 0, y: -8)
+        collisionMode = .circle
         canShowCallout = false
         backgroundColor = .clear
-        thumbnail.frame = bounds.insetBy(dx: 2, dy: 2)
+        glassFrame.frame = bounds
+        glassFrame.alpha = 0.42
+        glassFrame.layer.cornerRadius = 28
+        glassFrame.clipsToBounds = true
+        addSubview(glassFrame)
+
+        frameFill.frame = bounds
+        frameFill.colors = [UIColor.white.withAlphaComponent(0.40).cgColor,
+                            UIColor.white.withAlphaComponent(0.40).cgColor]
+        frameFill.startPoint = CGPoint(x: 0, y: 0)
+        frameFill.endPoint = CGPoint(x: 1, y: 1)
+        let fillPath = UIBezierPath(ovalIn: bounds)
+        fillPath.append(UIBezierPath(ovalIn: bounds.insetBy(dx: 4, dy: 4)))
+        fillMask.path = fillPath.cgPath
+        fillMask.fillRule = .evenOdd
+        frameFill.mask = fillMask
+        layer.addSublayer(frameFill)
+
+        thumbnail.frame = bounds.insetBy(dx: 4, dy: 4)
         thumbnail.contentMode = .scaleAspectFill
         thumbnail.clipsToBounds = true
-        thumbnail.layer.cornerRadius = 23
-        thumbnail.layer.borderWidth = 2
-        thumbnail.layer.borderColor = UIColor.white.cgColor
+        thumbnail.layer.cornerRadius = 24
         thumbnail.backgroundColor = UIColor(BrandTheme.pine).withAlphaComponent(0.2)
         addSubview(thumbnail)
+        frameEdge.frame = bounds
+        frameEdge.colors = [UIColor.white.cgColor,
+                            UIColor.white.withAlphaComponent(0.16).cgColor,
+                            UIColor.white.cgColor]
+        frameEdge.startPoint = CGPoint(x: 0, y: 0)
+        frameEdge.endPoint = CGPoint(x: 0, y: 1)
+        edgeMask.path = UIBezierPath(ovalIn: bounds.insetBy(dx: 0.75, dy: 0.75)).cgPath
+        edgeMask.fillColor = UIColor.clear.cgColor
+        edgeMask.strokeColor = UIColor.white.cgColor
+        edgeMask.lineWidth = 1.25
+        frameEdge.mask = edgeMask
+        layer.addSublayer(frameEdge)
+        darkEdge.path = UIBezierPath(ovalIn: bounds.insetBy(dx: 0.25, dy: 0.25)).cgPath
+        darkEdge.fillColor = UIColor.clear.cgColor
+        darkEdge.strokeColor = UIColor.black.withAlphaComponent(0.22).cgColor
+        darkEdge.lineWidth = 0.5
+        layer.addSublayer(darkEdge)
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.1
+        layer.shadowRadius = 2
+        layer.shadowOffset = CGSize(width: 0, height: 1)
 
-        playBadge.frame = CGRect(x: 12, y: 12, width: 22, height: 22)
+        playBadge.frame = CGRect(x: 16, y: 16, width: 22, height: 22)
         playBadge.tintColor = .white
         playBadge.backgroundColor = UIColor.black.withAlphaComponent(0.6)
         playBadge.layer.cornerRadius = 11
@@ -617,7 +662,7 @@ private final class PhotoMapAnnotationView: MKAnnotationView {
         playBadge.isHidden = true
         thumbnail.addSubview(playBadge)
 
-        countBadge.frame = CGRect(x: 28, y: 0, width: 22, height: 18)
+        countBadge.frame = CGRect(x: 34, y: 0, width: 22, height: 18)
         countBadge.font = .systemFont(ofSize: 10, weight: .bold)
         countBadge.textColor = .white
         countBadge.textAlignment = .center
@@ -626,7 +671,7 @@ private final class PhotoMapAnnotationView: MKAnnotationView {
         countBadge.clipsToBounds = true
         addSubview(countBadge)
 
-        durationBadge.frame = CGRect(x: 4, y: 32, width: 42, height: 15)
+        durationBadge.frame = CGRect(x: 4, y: 32, width: 40, height: 15)
         durationBadge.font = .monospacedDigitSystemFont(ofSize: 9, weight: .semibold)
         durationBadge.textColor = .white
         durationBadge.textAlignment = .right
@@ -655,6 +700,8 @@ private final class PhotoMapAnnotationView: MKAnnotationView {
     func updateLabels(photo: PhotoMapItem, count: Int) {
         countBadge.isHidden = count < 2
         countBadge.text = count > 99 ? "99+" : String(count)
+        let badgeWidth = max(22, ceil(countBadge.intrinsicContentSize.width) + 8)
+        countBadge.frame = CGRect(x: bounds.maxX - badgeWidth, y: 0, width: badgeWidth, height: 18)
         durationBadge.text = photo.durationLabel
         durationBadge.isHidden = photo.durationLabel == nil
         playBadge.isHidden = !photo.isVideo
@@ -743,19 +790,28 @@ struct PhotoGallerySheet: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.scenePhase) private var scenePhase
-    @AppStorage("hasSeenPhotoGalleryZoomDemo") private var hasSeenZoomHint = false
+    @AppStorage("photoGalleryZoomPracticeStep") private var zoomPracticeStep = 0
+    @AppStorage("photoGallerySwipePracticeStep") private var swipePracticeStep = 0
     @State private var zoomHintHandsApart = false
-    @State private var zoomHintShowsPinch = false
     @State private var zoomHintShowsHands = false
     @State private var preview: PhotoPreviewSelection?
-    @State private var returnPhotoID: String?
     @State private var lastPreviewPhotoID: String?
+    @State private var singlePhotoFileSizes: [String: Int64] = [:]
+    @State private var unavailableSinglePhotoSizes = Set<String>()
+    @State private var incomingSwipeBackdrop: PhotoMapItem?
+    @State private var gridUndo: GridPhotoUndo?
+    @State private var singleUndo: SinglePhotoUndo?
+    @State private var rightSwipeHistory: [RightSwipeUndo] = []
+    @State private var singleViewerIsBusy = false
+    @State private var singlePhotoMotion: SinglePhotoMotion?
+    @State private var singlePhotoOrigin: (id: String, top: CGFloat)?
     @State private var actions: PhotoActionSelection?
     @State private var selecting = false
     @State private var selection = Set<String>()
     @State private var manager = false
     @State private var message: String?
     @State private var frames: [String: CGRect] = [:]
+    @State private var compactionRevision = 0
     @State private var dragStart: Int?
     @State private var dragEnd: Int?
     @State private var baseline = Set<String>()
@@ -780,8 +836,7 @@ struct PhotoGallerySheet: View {
     let thumbnailCache: PhotoThumbnailCache
     @State private var videoIDs: Set<String> = []
     @State private var visibleVideoIDs: Set<String> = []
-    @State private var videoCandidates: [String] = []
-    @State private var thermalState = ProcessInfo.processInfo.thermalState
+    @State private var thumbnailPrefetchIDs: [String] = []
     @State private var zoomFocus: ZoomFocus?
     @State private var zoomScroll = PhotoGalleryZoomScroll()
     @State private var gestureZoom: GestureZoom?
@@ -790,13 +845,23 @@ struct PhotoGallerySheet: View {
     @GestureState
     private var pinch: MagnifyGesture.Value? = nil
     private var visible: [PhotoMapItem] {
-        items.filter { !review.isExcluded($0) && !review.deletedIDs.contains($0.id) }
+        items.filter { !review.isExcluded($0) && !review.deletedIDs.contains($0.id) && !review.isPending($0.id) }
     }
     private var ordered: [PhotoMapItem] { groups.flatMap(\.items) }
     private var chosen: [PhotoMapItem] { ordered.filter { selection.contains($0.id) } }
+    private var showsSinglePhoto: Bool { preview?.browsesBySwiping == true }
+    private var undoIsAnimating: Bool { gridUndo != nil || singleUndo != nil }
+    private var canUndoGallery: Bool {
+        !undoIsAnimating && !singleViewerIsBusy && zoomTask == nil && gestureZoom == nil
+            && !review.isDeleting && (review.canUndo || (showsSinglePhoto && !rightSwipeHistory.isEmpty))
+    }
     private var showsZoomHint: Bool {
-        !hasSeenZoomHint && !visible.isEmpty && !selecting && !showsDisplayOptions
+        zoomPracticeStep < 6 && !showsSwipePractice && !visible.isEmpty && !selecting && !showsDisplayOptions
             && scenePhase == .active && preview == nil && actions == nil && !manager && editingGroup == nil
+    }
+    private var showsSwipePractice: Bool {
+        zoomPracticeStep < 2 && zoomTask == nil && swipePracticeStep == zoomPracticeStep && !visible.isEmpty
+            && !selecting && scenePhase == .active && preview == nil && actions == nil && !manager
     }
     private var place: String {
         if let placeName { return placeName }
@@ -811,28 +876,17 @@ struct PhotoGallerySheet: View {
                     galleryContent(width: viewport.size.width)
                 }
                 .contentMargins(.top, galleryToolbarHeight, for: .scrollContent)
-                .contentMargins(.bottom, selecting || showsZoomHint ? 0 : 48, for: .scrollContent)
+                .contentMargins(.bottom, selecting ? 0 : 48, for: .scrollContent)
                 .frame(width: viewport.size.width, height: viewport.size.height)
                 .coordinateSpace(name: "photoGrid")
-                .overlay(alignment: .bottom) {
-                    if !selecting && !showsZoomHint { galleryBottomBackdrop }
-                }
-                .overlay(alignment: .top) {
-                    VStack(spacing: 0) {
-                        galleryHeader
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
-                                galleryToolbarHeight = $0
-                            }
-                        if let group = pinnedDateGroup {
-                            dateHeader(group)
-                                .frame(height: dateHeaderHeight)
-                                .padding(.horizontal, 4)
-                        }
+                .background {
+                    GeometryReader { backdrop in
+                        singlePhotoBackdrop(size: backdrop.size)
                     }
-                    .frame(maxWidth: .infinity)
-                    .background(alignment: .top) { galleryTopBackdrop }
+                    .ignoresSafeArea(.container, edges: .vertical)
                 }
-                .scrollDisabled(dragStart != nil)
+                .scrollDisabled(dragStart != nil || showsSinglePhoto || gridUndo != nil)
+                .accessibilityHidden(showsSinglePhoto)
                 .onChange(of: viewport.size, initial: true) { _, size in
                     let widthChanged = viewportSize.width != size.width
                     viewportSize = size
@@ -845,23 +899,15 @@ struct PhotoGallerySheet: View {
                     PhotoGalleryTrace.record("layout.frames", traceFrames(newFrames), sampled: true, duringZoom: true)
                     if zoomFocus == nil { updateVisibleAssets(newFrames) }
                 }
-                .task(id: inlinePlaybackAllowed ? videoCandidates : []) {
-                    guard inlinePlaybackAllowed else {
-                        visibleVideoIDs = []
-                        return
-                    }
-                    visibleVideoIDs.formIntersection(videoCandidates)
-                    try? await Task.sleep(for: .milliseconds(350))
-                    guard !Task.isCancelled else { return }
-                    visibleVideoIDs = Set(videoCandidates.prefix(inlineVideoLimit))
+                .task(id: thumbnailPrefetchIDs) {
+                    let byID = Dictionary(uniqueKeysWithValues: ordered.map { ($0.id, $0) })
+                    let nearby = thumbnailPrefetchIDs.compactMap { byID[$0] }
+                    await thumbnailCache.preload(nearby[...], length: 1536)
                 }
-                .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)) { _ in
-                    thermalState = ProcessInfo.processInfo.thermalState
-                }
-                .onChange(of: thermalState) { updateVisibleAssets(frames) }
                 .simultaneousGesture(DragGesture(minimumDistance: 16, coordinateSpace: .named("photoGrid"))
                     .onChanged { value in dragSelect(value, height: viewport.size.height) }
-                    .onEnded { _ in dragStart = nil; dragEnd = nil; autoScrollDirection = 0; justLongPressedID = nil })
+                    .onEnded { _ in dragStart = nil; dragEnd = nil; autoScrollDirection = 0; justLongPressedID = nil },
+                    isEnabled: selecting)
                 .simultaneousGesture(MagnifyGesture(minimumScaleDelta: 0.01)
                     .updating($pinch) { value, state, transaction in
                         guard dragStart == nil else { return }
@@ -885,9 +931,6 @@ struct PhotoGallerySheet: View {
                 .onChange(of: scrollTarget) { _, id in
                     if let id { scrollToPhoto(id, at: autoScrollDirection < 0 ? 0 : 1) }
                 }
-                .onChange(of: returnPhotoID) { _, id in
-                    if let id { scrollToPhoto(id, at: 0.5) }
-                }
                 .task(id: autoScrollDirection) {
                     guard autoScrollDirection != 0 else { return }
                     while !Task.isCancelled, let end = dragEnd, dragStart != nil {
@@ -898,8 +941,36 @@ struct PhotoGallerySheet: View {
                         dragEnd = next; updateRange(to: next); scrollTarget = ordered[next].id
                     }
                 }
+                .overlay { gridUndoLayer(size: viewport.size) }
+                .overlay { singlePhotoLayer(size: viewport.size) }
+                .task(id: gridUndo?.id) { await animateGridUndo() }
+                .task(id: singleUndo?.id) { await animateSingleUndo() }
+                .overlay(alignment: .bottom) {
+                    if !selecting && !showsZoomHint && singleBackdropOpacity < 1 {
+                        galleryBottomBackdrop.opacity(1 - singleBackdropOpacity)
+                    }
+                }
+                .overlay(alignment: .top) {
+                    VStack(spacing: 0) {
+                        galleryHeader
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                                galleryToolbarHeight = $0
+                            }
+                        pinnedMetadataRow
+                    }
+                    .frame(maxWidth: .infinity)
+                    .background(alignment: .top) { galleryTopBackdrop }
+                }
+                .task(id: showsSinglePhoto ? singlePhotoHeaderItem?.id : nil) {
+                    guard showsSinglePhoto, let item = singlePhotoHeaderItem,
+                          singlePhotoFileSizes[item.id] == nil else { return }
+                    let bytes = await PhotoAssetFileSize.bytes(for: item)
+                    guard !Task.isCancelled else { return }
+                    if let bytes { singlePhotoFileSizes[item.id] = bytes }
+                    else { unavailableSinglePhotoSizes.insert(item.id) }
+                }
             }
-            .ignoresSafeArea(.container, edges: selecting || showsZoomHint ? [] : .bottom)
+            .ignoresSafeArea(.container, edges: selecting ? [] : .bottom)
             .overlay {
                 if showsZoomHint && zoomHintShowsHands && !reduceMotion {
                     GeometryReader { geometry in
@@ -916,30 +987,49 @@ struct PhotoGallerySheet: View {
                     }
                     .font(.system(size: 58))
                     .shadow(color: .black.opacity(0.4), radius: 4, y: 2)
+                    .opacity(singlePhotoMotion == nil ? 1 : 0)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
                 }
+            }
+            .overlay {
+                if showsZoomHint {
+                    PhotoZoomPracticeTitle(
+                        title: zoomPracticeStep < 3 ? "双指张开放大" : "双指捏合缩小",
+                        handsApart: zoomHintHandsApart,
+                        reduceMotion: reduceMotion)
+                        .opacity(singlePhotoMotion == nil ? 1 : 0)
+                        .allowsHitTesting(false)
+                }
+            }
+            .onChange(of: showsSwipePractice) { _, showing in
+                if showing, let scroll = zoomScroll.scrollView {
+                    zoomScroll.move(to: -scroll.adjustedContentInset.top)
+                }
+            }
+            .onChange(of: swipePracticeStep) { old, new in
+                rebuildGrid()
+                if new > old { compactionRevision += 1 }
             }
             .background(BrandTheme.rice)
             .overlay { if visible.isEmpty { ContentUnavailableView("这里没有可显示的照片", systemImage: "photo", description: Text("照片可能已删除或剔除，可在「整理」中恢复剔除项。")) } }
             .toolbar(.hidden, for: .navigationBar)
             .safeAreaInset(edge: .bottom) {
                 if selecting { selectionBar }
-                else if showsZoomHint { zoomHintBar }
             }
-            .task(id: showsZoomHint) {
+            .overlay(alignment: .bottom) {
+                if showsZoomHint && singlePhotoMotion == nil { zoomHintBar }
+            }
+            .task(id: showsZoomHint ? zoomPracticeStep : -1) {
                 guard showsZoomHint else { return }
                 await playZoomHint()
             }
-            .fullScreenCover(item: $preview, onDismiss: {
-                if let id = lastPreviewPhotoID {
-                    returnPhotoID = id
-                    lastPreviewPhotoID = nil
-                }
-            }) { start in
-                LocalPhotoViewer(items: visible, start: start, place: place, review: review) { id in
-                    if start.browsesBySwiping { lastPreviewPhotoID = id }
-                }
+            .fullScreenCover(item: Binding(get: {
+                preview?.browsesBySwiping == false ? preview : nil
+            }, set: { next in
+                if next == nil { preview = nil }
+            })) { start in
+                LocalPhotoViewer(items: visible, start: start, place: place, review: review)
             }
             .sheet(item: $actions) { PhotoActionsScreen(selection: $0, store: review) }
             .sheet(isPresented: $manager) { PhotoReviewManager(store: review) }
@@ -958,9 +1048,12 @@ struct PhotoGallerySheet: View {
                     }
                 } onCancel: { coder.cancelGeocode() }
             }
-            .onChange(of: visible, initial: true) { _, items in
+            .onChange(of: visible, initial: true) { old, items in
                 groups = PhotoGalleryWeekGrouping.groups(from: items, customRanges: dateRanges.ranges)
                 rebuildGrid()
+                if items.count < old.count || (gridUndo != nil && items.count > old.count) {
+                    compactionRevision += 1
+                }
                 videoIDs = Set(items.lazy.filter(\.isVideo).map(\.id))
                 selection.formIntersection(items.map(\.id))
                 dragStart = nil; autoScrollDirection = 0
@@ -970,12 +1063,25 @@ struct PhotoGallerySheet: View {
                 rebuildGrid()
                 dragStart = nil; autoScrollDirection = 0
             }
-            .onAppear { if let error = dateRanges.storageError { message = error } }
+            .onAppear {
+                if let error = dateRanges.storageError { message = error }
+                if zoomPracticeStep < 6 {
+                    let practiceColumns = [3, 2, 1, 1, 1, 2][zoomPracticeStep]
+                    columnCount = practiceColumns
+                    displayedColumns = CGFloat(practiceColumns)
+                    rebuildGrid()
+                }
+            }
             .onDisappear {
                 zoomTask?.cancel()
                 zoomTask = nil
                 zoomFocus = nil
                 gestureZoom = nil
+                singlePhotoMotion = nil
+                gridUndo = nil
+                singleUndo = nil
+                rightSwipeHistory.removeAll()
+                singleViewerIsBusy = false
                 displayedColumns = CGFloat(columnCount)
                 zoomStretch = 0
                 autoScrollDirection = 0
@@ -987,17 +1093,394 @@ struct PhotoGallerySheet: View {
         }
     }
 
+    private struct GridPhotoUndo {
+        let id = UUID()
+        let photos: [PhotoMapItem]
+        var arrived = false
+    }
+
+    private struct SinglePhotoUndo {
+        let id = UUID()
+        let photo: PhotoMapItem
+        let previous: PhotoMapItem?
+        let fromLeft: Bool
+        var showsIncomingBackdrop = false
+        var fadesPrevious = false
+        var arrived = false
+    }
+
+    private struct RightSwipeUndo {
+        let photo: PhotoMapItem
+        let pendingBatchID: UUID?
+    }
+
+    private func undoGallerySwipe() {
+        guard canUndoGallery else { return }
+        let previous = singlePhotoHeaderItem
+        let visibleIDs = Set(visible.map(\.id))
+        rightSwipeHistory.removeAll { !visibleIDs.contains($0.photo.id) }
+        if showsSinglePhoto, let rightSwipe = rightSwipeHistory.last,
+           !review.canUndo || rightSwipe.pendingBatchID == review.pendingUndoBatchID {
+            rightSwipeHistory.removeLast()
+            singleUndo = SinglePhotoUndo(photo: rightSwipe.photo, previous: previous, fromLeft: false)
+            return
+        }
+
+        do {
+            let restoredIDs = try review.undo()
+            let photos = visible.filter { restoredIDs.contains($0.id) }
+            guard let first = photos.first else { return }
+            if showsSinglePhoto {
+                singleUndo = SinglePhotoUndo(photo: first, previous: previous, fromLeft: true)
+            } else if !reduceMotion {
+                gridUndo = GridPhotoUndo(photos: photos)
+            }
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    private func animateGridUndo() async {
+        guard let undo = gridUndo else { return }
+        // Wait for the restored photos to have frames in the rebuilt grid.
+        for _ in 0..<8 {
+            if undo.photos.contains(where: { grid.frame(id: $0.id, columns: displayedColumns) != nil }) { break }
+            try? await Task.sleep(for: .milliseconds(16))
+            guard !Task.isCancelled else { return }
+        }
+        let viewport = CGRect(x: 0, y: galleryToolbarHeight + dateHeaderHeight, width: viewportSize.width,
+                              height: max(0, viewportSize.height - galleryToolbarHeight - dateHeaderHeight))
+        let frames = undo.photos.compactMap { photo in
+            grid.frame(id: photo.id, columns: displayedColumns)
+                .map { (photo.id, $0.offsetBy(dx: 0, dy: -contentTop)) }
+        }
+        if !frames.contains(where: { $0.1.intersects(viewport) }),
+           let closest = frames.min(by: { abs($0.1.midY - viewport.midY) < abs($1.1.midY - viewport.midY) }) {
+            scrollToPhoto(closest.0, at: 0.5)
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+        try? await Task.sleep(for: .milliseconds(16))
+        guard !Task.isCancelled, gridUndo?.id == undo.id else { return }
+        withAnimation(PhotoUndoArrival.animation) { gridUndo?.arrived = true }
+        try? await Task.sleep(for: .milliseconds(360))
+        if !Task.isCancelled, gridUndo?.id == undo.id { gridUndo = nil }
+    }
+
+    private func animateSingleUndo() async {
+        guard let undo = singleUndo else { return }
+        if reduceMotion {
+            // Give the pager an update to receive the destination before clearing it.
+            try? await Task.sleep(for: .milliseconds(16))
+            if !Task.isCancelled, singleUndo?.id == undo.id { singleUndo = nil }
+            return
+        }
+        withAnimation(.easeOut(duration: 0.14)) { singleUndo?.showsIncomingBackdrop = true }
+        try? await Task.sleep(for: .milliseconds(45))
+        guard !Task.isCancelled, singleUndo?.id == undo.id else { return }
+        withAnimation(.easeOut(duration: 0.18)) { singleUndo?.fadesPrevious = true }
+        try? await Task.sleep(for: .milliseconds(65))
+        guard !Task.isCancelled, singleUndo?.id == undo.id else { return }
+        withAnimation(PhotoUndoArrival.animation) { singleUndo?.arrived = true }
+        try? await Task.sleep(for: .milliseconds(360))
+        if !Task.isCancelled, singleUndo?.id == undo.id { singleUndo = nil }
+    }
+
+    private struct SinglePhotoMotion {
+        let item: PhotoMapItem
+        let gridFrame: CGRect
+        let gridTop: CGFloat
+        let returning: Bool
+        var gaveThresholdFeedback = false
+        var frame: CGRect
+        var gap: CGFloat = 0
+        var neighbors: CGFloat = 1
+        var backdrop: CGFloat = 0
+        func withFrame(_ frame: CGRect, gap: CGFloat, neighbors: CGFloat,
+                       backdrop: CGFloat) -> Self {
+            var next = self
+            next.frame = frame
+            next.gap = gap
+            next.neighbors = neighbors
+            next.backdrop = backdrop
+            return next
+        }
+
+        func interpolated(to end: Self, progress: CGFloat) -> Self {
+            func mix(_ start: CGFloat, _ end: CGFloat) -> CGFloat { start + (end - start) * progress }
+            let rect = CGRect(x: mix(frame.minX, end.frame.minX), y: mix(frame.minY, end.frame.minY),
+                              width: mix(frame.width, end.frame.width), height: mix(frame.height, end.frame.height))
+            return withFrame(rect, gap: mix(gap, end.gap), neighbors: mix(neighbors, end.neighbors),
+                             backdrop: mix(backdrop, end.backdrop))
+        }
+
+        func position(of rect: CGRect) -> CGRect {
+            let anchorY = gridTop + gridFrame.midY
+            let scale = frame.width / max(1, gridFrame.width)
+            let side: CGFloat = rect.midY < anchorY ? -1 : 1
+            return CGRect(x: frame.midX + (rect.minX - gridFrame.midX) * scale,
+                          y: gridTop + frame.midY + (rect.minY - anchorY) * scale + side * gap,
+                          width: rect.width * scale, height: rect.height * scale)
+        }
+    }
+
+    private var centeredPhotoID: String? {
+        let center = CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2)
+        return nearestPhoto(at: center)?.key ?? ordered.first?.id
+    }
+
+    private func makeSinglePhotoMotion(id: String, returning: Bool) -> SinglePhotoMotion? {
+        guard let item = visible.first(where: { $0.id == id }),
+              let rect = grid.frame(id: id, columns: 1) else { return nil }
+        var top = contentTop
+        if returning, let scroll = zoomScroll.scrollView {
+            let requestedTop = singlePhotoOrigin?.id == id ? singlePhotoOrigin?.top :
+                rect.minY - galleryToolbarHeight - dateHeaderHeight
+            let maximum = max(minimumContentTop, grid.height(columns: 1)
+                              - scroll.bounds.height + scroll.adjustedContentInset.bottom)
+            top = min(maximum, max(minimumContentTop, requestedTop ?? contentTop))
+        }
+        let frame = rect.offsetBy(dx: 0, dy: -top)
+        let motion = SinglePhotoMotion(item: item, gridFrame: frame, gridTop: top,
+                                      returning: returning, frame: frame)
+        return returning ? singlePhotoEndpoint(motion) : motion
+    }
+
+    private func singlePhotoEndpoint(_ motion: SinglePhotoMotion) -> SinglePhotoMotion {
+        let card = GallerySinglePhotoLayout.frame(for: motion.item, in: viewportSize)
+        return motion.withFrame(card, gap: viewportSize.height * 0.4, neighbors: 0, backdrop: 1)
+    }
+
+    private func updateSinglePhotoPinch(id: String, scale: CGFloat, ended: Bool, cancelled: Bool) {
+        guard zoomTask == nil else { return }
+        if cancelled {
+            if let motion = singlePhotoMotion { settleSinglePhoto(motion, toSingle: true, advancesPractice: false) }
+            return
+        }
+        guard scale < 1 || singlePhotoMotion != nil,
+              var motion = singlePhotoMotion ?? makeSinglePhotoMotion(id: id, returning: true) else { return }
+        let crossedThreshold = scale <= GallerySinglePhotoLayout.returnThreshold
+        if crossedThreshold && !motion.gaveThresholdFeedback {
+            motion.gaveThresholdFeedback = true
+            UISelectionFeedbackGenerator().selectionChanged()
+        }
+        let progress = min(1, max(0, (1 - scale) / 0.30))
+        let card = GallerySinglePhotoLayout.frame(for: motion.item, in: viewportSize)
+        let shrink = 0.19 * progress
+        let frame = card.insetBy(dx: card.width * shrink / 2, dy: card.height * shrink / 2)
+            .offsetBy(dx: 0, dy: -viewportSize.height * 0.065 * progress)
+        motion = motion.withFrame(frame, gap: viewportSize.height * (0.4 - 0.31 * progress),
+                                  neighbors: min(1, progress * 2), backdrop: 1)
+        singlePhotoMotion = motion
+        if ended {
+            settleSinglePhoto(motion, toSingle: !crossedThreshold, advancesPractice: crossedThreshold)
+        }
+    }
+
+    private func closeSinglePhoto(_ id: String, then completion: (() -> Void)? = nil) {
+        guard zoomTask == nil, singlePhotoMotion == nil, singleUndo == nil else { return }
+        guard let motion = makeSinglePhotoMotion(id: id, returning: true) else {
+            preview = nil
+            lastPreviewPhotoID = nil
+            singlePhotoOrigin = nil
+            rightSwipeHistory.removeAll()
+            completion?()
+            return
+        }
+        singlePhotoMotion = motion
+        settleSinglePhoto(motion, toSingle: false, advancesPractice: false, completion: completion)
+    }
+
+    private func settleSinglePhoto(_ motion: SinglePhotoMotion, toSingle: Bool, advancesPractice: Bool,
+                                   completion: (() -> Void)? = nil) {
+        let end = toSingle ? singlePhotoEndpoint(motion) :
+            motion.withFrame(motion.gridFrame, gap: 0, neighbors: 1, backdrop: 0)
+        zoomTask = Task { @MainActor in
+            let clock = ContinuousClock()
+            let began = clock.now
+            let duration = toSingle && !motion.returning ? 0.38 : 0.32
+            if !reduceMotion {
+                while !Task.isCancelled {
+                    let elapsed = began.duration(to: clock.now)
+                    let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+                    let progress = min(1, seconds / duration)
+                    let remaining = 1 - progress
+                    singlePhotoMotion = motion.interpolated(to: end, progress: 1 - remaining * remaining * remaining)
+                    if progress >= 1 { break }
+                    try? await Task.sleep(for: .milliseconds(8))
+                }
+            }
+            guard !Task.isCancelled else { return }
+            singlePhotoMotion = end
+            if motion.returning && !toSingle {
+                // Keep drawing at the destination while the scroll view catches up.
+                for _ in 0..<8 {
+                    guard let scroll = zoomScroll.scrollView else { break }
+                    zoomScroll.move(to: scroll.contentOffset.y + motion.gridTop - contentTop)
+                    if abs(contentTop - motion.gridTop) < 0.75 { break }
+                    try? await Task.sleep(for: .milliseconds(16))
+                    guard !Task.isCancelled else { return }
+                }
+            }
+            if !motion.returning && toSingle {
+                singlePhotoOrigin = (motion.item.id, motion.gridTop)
+                lastPreviewPhotoID = motion.item.id
+                preview = PhotoPreviewSelection(startID: motion.item.id, batchIDs: [], browsesBySwiping: true)
+                if advancesPractice { completeZoomPractice(from: 2, to: 3) }
+            } else if motion.returning && !toSingle {
+                preview = nil
+                lastPreviewPhotoID = nil
+                singlePhotoOrigin = nil
+                rightSwipeHistory.removeAll()
+                if advancesPractice { completeZoomPractice(from: 3, to: 4) }
+            }
+            singlePhotoMotion = nil
+            zoomTask = nil
+            suppressCellActionsUntil = .now + .milliseconds(300)
+            completion?()
+        }
+    }
+
+    private var singleBackdropOpacity: CGFloat {
+        singlePhotoMotion?.backdrop ?? (showsSinglePhoto ? 1 : 0)
+    }
+
+    private var singlePhotoHeaderItem: PhotoMapItem? {
+        if let undo = singleUndo { return undo.photo }
+        if let motion = singlePhotoMotion { return motion.item }
+        guard showsSinglePhoto, let id = lastPreviewPhotoID ?? preview?.startID else { return nil }
+        return visible.first { $0.id == id }
+    }
+
+    @ViewBuilder
+    private func singlePhotoBackdrop(size: CGSize) -> some View {
+        if let item = singleUndo?.previous ?? singlePhotoHeaderItem {
+            ZStack {
+                singlePhotoWash(for: item, size: size)
+                if let undo = singleUndo {
+                    singlePhotoWash(for: undo.photo, size: size)
+                        .opacity(undo.showsIncomingBackdrop ? 1 : 0)
+                } else if let incomingSwipeBackdrop, singlePhotoMotion == nil {
+                    singlePhotoWash(for: incomingSwipeBackdrop, size: size)
+                        .transition(.opacity)
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            .clipped()
+            .opacity(singleBackdropOpacity)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+
+    private func singlePhotoWash(for item: PhotoMapItem, size: CGSize) -> some View {
+        ZStack {
+            reduceTransparency ? BrandTheme.rice : Color(white: 0.97)
+            if !reduceTransparency,
+               let thumbnail = thumbnailCache[PhotoThumbnailCache.key(for: item, ratio: item.galleryAspectRatio)] {
+                Image(uiImage: thumbnail.image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size.width, height: size.height)
+                    .clipped()
+                    .blur(radius: 23, opaque: true)
+                    .saturation(0.92)
+                    .opacity(0.46)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+    }
+
+    private func singlePhotoLayer(size: CGSize) -> some View {
+        ZStack(alignment: .topLeading) {
+            if let start = preview, start.browsesBySwiping {
+                LocalPhotoViewer(items: ordered, start: start, place: place, review: review,
+                                 practicesZoomOut: zoomPracticeStep == 3,
+                                 thumbnailCache: thumbnailCache, hasPinchTransition: singlePhotoMotion != nil,
+                                 undoDestination: singleUndo?.photo,
+                                 undoPhotos: { AnyView(singleUndoPhotos(size: $0)) },
+                                 onClose: { closeSinglePhoto($0) }, onPinch: updateSinglePhotoPinch,
+                                 onSwipeBusyChange: { singleViewerIsBusy = $0 },
+                                 onRightSwipe: { photo in
+                                     rightSwipeHistory.append(RightSwipeUndo(
+                                         photo: photo, pendingBatchID: review.pendingUndoBatchID))
+                                 },
+                                 onSwipeBackdropChange: { incomingSwipeBackdrop = $0 }) { id in
+                    lastPreviewPhotoID = id
+                }
+                .frame(width: size.width, height: size.height)
+            }
+            if let motion = singlePhotoMotion {
+                let rect = motion.frame
+                PhotoAssetThumbnail(item: motion.item, aspectRatio: motion.item.galleryAspectRatio,
+                                    cache: thumbnailCache, galleryColumns: 1, galleryViewport: size)
+                    .aspectRatio(motion.item.galleryAspectRatio, contentMode: .fill)
+                    .frame(width: max(1, rect.width), height: max(1, rect.height))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .position(x: rect.midX, y: rect.midY)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .clipped()
+        .allowsHitTesting(showsSinglePhoto)
+    }
+
+    private func singleUndoPhotos(size: CGSize) -> some View {
+        ZStack(alignment: .topLeading) {
+            if let undo = singleUndo, !reduceMotion {
+                if let previous = undo.previous, previous.id != undo.photo.id {
+                    let rect = GallerySinglePhotoLayout.frame(for: previous, in: size)
+                    undoPoster(previous, rect: rect, aspectRatio: previous.galleryAspectRatio)
+                        .position(x: rect.midX, y: rect.midY)
+                        .opacity(undo.fadesPrevious ? 0 : 1)
+                }
+                let rect = GallerySinglePhotoLayout.frame(for: undo.photo, in: size)
+                undoPoster(undo.photo, rect: rect, aspectRatio: undo.photo.galleryAspectRatio)
+                    .modifier(PhotoUndoArrival(rect: rect, viewportWidth: size.width,
+                                               fromLeft: undo.fromLeft, arrived: undo.arrived))
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func gridUndoLayer(size: CGSize) -> some View {
+        if let undo = gridUndo {
+            ZStack(alignment: .topLeading) {
+                ForEach(undo.photos) { photo in
+                    if let frame = grid.frame(id: photo.id, columns: displayedColumns) {
+                        let rect = frame.offsetBy(dx: 0, dy: -contentTop)
+                        if rect.maxY >= galleryToolbarHeight, rect.minY < size.height {
+                            undoPoster(photo, rect: rect, aspectRatio: usesSquareGrid ? 1 : photo.galleryAspectRatio)
+                                .modifier(PhotoUndoArrival(rect: rect, viewportWidth: size.width,
+                                                           fromLeft: true, arrived: undo.arrived))
+                        }
+                    }
+                }
+            }
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
+            .clipped()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+
+    private func undoPoster(_ item: PhotoMapItem, rect: CGRect, aspectRatio: CGFloat) -> some View {
+        PhotoAssetThumbnail(item: item, aspectRatio: aspectRatio, cache: thumbnailCache)
+            .frame(width: rect.width, height: rect.height)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
     private var zoomHintBar: some View {
-        HStack(spacing: 8) {
-            Text(reduceMotion ? "双指张开放大 · 捏合缩小" :
-                 zoomHintShowsPinch ? "双指捏合，缩小照片网格" : "双指张开，放大照片网格")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(BrandTheme.ink)
-                .frame(maxWidth: .infinity)
-                .accessibilityLabel("双指张开放大，双指捏合缩小")
+        HStack {
+            Spacer()
             Button {
-                hasSeenZoomHint = true
-                changeZoom(by: 3 - columnCount, isDemonstration: true)
+                zoomPracticeStep = 6
             } label: {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.semibold))
@@ -1007,37 +1490,27 @@ struct PhotoGallerySheet: View {
             .buttonStyle(.plain)
             .accessibilityLabel("关闭缩放手势演示")
         }
-        .padding(.leading, 16)
-        .padding(.trailing, 4)
-        .background(.regularMaterial)
+        .padding(.trailing, 8)
     }
 
     private func playZoomHint() async {
-        zoomHintShowsHands = false
-        zoomHintShowsPinch = false
-        do {
-            if reduceMotion {
-                try await Task.sleep(for: .seconds(5))
-            } else {
-                changeZoom(by: 3 - columnCount, isDemonstration: true)
-                try await Task.sleep(for: .milliseconds(650))
-                for step in [-1, -1, 1, 1] {
-                    zoomHintShowsPinch = step > 0
-                    zoomHintHandsApart = step > 0
-                    zoomHintShowsHands = true
-                    try await Task.sleep(for: .milliseconds(250))
-                    withAnimation(.easeInOut(duration: 0.65)) { zoomHintHandsApart.toggle() }
-                    try await Task.sleep(for: .milliseconds(270))
-                    changeZoom(by: step, isDemonstration: true)
-                    try await Task.sleep(for: .milliseconds(680))
-                    zoomHintShowsHands = false
-                    try await Task.sleep(for: .milliseconds(180))
-                }
-            }
-            hasSeenZoomHint = true
-        } catch {
-            zoomHintShowsHands = false
+        let step = zoomPracticeStep
+        guard !reduceMotion else { return }
+        while !Task.isCancelled && zoomPracticeStep == step {
+            zoomHintShowsHands = true
+            zoomHintHandsApart = step >= 3
+            do {
+                try await Task.sleep(for: .milliseconds(300))
+                withAnimation(.easeInOut(duration: 0.75)) { zoomHintHandsApart.toggle() }
+                try await Task.sleep(for: .milliseconds(1050))
+            } catch { break }
         }
+        if zoomPracticeStep == step { zoomHintShowsHands = false }
+    }
+
+    private func completeZoomPractice(from step: Int, to next: Int) {
+        guard zoomPracticeStep == step else { return }
+        zoomPracticeStep = next
     }
 
     private var galleryHeader: some View {
@@ -1048,15 +1521,14 @@ struct PhotoGallerySheet: View {
                 }
                 .buttonStyle(PhotoToolbarButtonStyle())
                 .accessibilityLabel("显示选项")
-                .accessibilityValue("\(columnCount) 列")
+                .accessibilityValue(showsSinglePhoto ? "单张照片" : "\(columnCount) 列")
                 .popover(isPresented: $showsDisplayOptions, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
                     displayOptions
                         .presentationCompactAdaptation(.popover)
                 }
 
                 Button {
-                    selecting.toggle()
-                    if !selecting { selection.removeAll(); dragStart = nil; autoScrollDirection = 0 }
+                    toggleGallerySelection()
                 } label: {
                     PhotoToolbarIcon(.selection(isActive: selecting))
                 }
@@ -1073,14 +1545,13 @@ struct PhotoGallerySheet: View {
                 .accessibilityAddTraits(.isHeader)
             HStack(spacing: 0) {
                 Button {
-                    do { try review.undo() }
-                    catch { message = error.localizedDescription }
+                    undoGallerySwipe()
                 } label: {
-                    PhotoToolbarIcon(.undo, isEnabled: review.canUndo)
+                    PhotoToolbarIcon(.undo, isEnabled: canUndoGallery)
                 }
                 .buttonStyle(PhotoToolbarButtonStyle())
-                .disabled(!review.canUndo)
-                .accessibilityLabel("撤销上次待删除")
+                .disabled(!canUndoGallery)
+                .accessibilityLabel("撤销上次操作")
                 Button { manager = true } label: {
                     PhotoToolbarIcon(.trash, isEnabled: canUseTrash)
                         .overlay(alignment: .topTrailing) {
@@ -1101,6 +1572,15 @@ struct PhotoGallerySheet: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
+    }
+
+    private func toggleGallerySelection() {
+        if let preview, preview.browsesBySwiping {
+            closeSinglePhoto(lastPreviewPhotoID ?? preview.startID) { selecting = true }
+        } else {
+            selecting.toggle()
+            if !selecting { selection.removeAll(); dragStart = nil; autoScrollDirection = 0 }
+        }
     }
 
     private var galleryTopBackdrop: some View {
@@ -1164,10 +1644,12 @@ struct PhotoGallerySheet: View {
             .buttonStyle(.plain)
             .accessibilityLabel("收起显示选项")
             Divider()
-            displayOption(columnCount == 1 ? "进入单张照片" : "放大", symbol: "plus.magnifyingglass", hint: "双指张开") {
-                changeZoom(by: -1)
+            if !showsSinglePhoto {
+                displayOption(columnCount == 1 ? "进入单张照片" : "放大", symbol: "plus.magnifyingglass", hint: "双指张开") {
+                    changeZoom(by: -1)
+                }
             }
-            displayOption("缩小", symbol: "minus.magnifyingglass", hint: "双指捏合") {
+            displayOption(showsSinglePhoto ? "返回单列" : "缩小", symbol: "minus.magnifyingglass", hint: "双指捏合") {
                 changeZoom(by: 1)
             }
             .disabled(columnCount == 3)
@@ -1215,8 +1697,12 @@ struct PhotoGallerySheet: View {
         private(set) var displacement: CGFloat = 0
         private var rawDisplacement: CGFloat = 0
         var gaveThresholdFeedback = false
+        let singlePhotoID: String?
 
-        init(start: Int) { self.start = start }
+        init(start: Int, singlePhotoID: String?) {
+            self.start = start
+            self.singlePhotoID = singlePhotoID
+        }
 
         mutating func update(scale: CGFloat) {
             let distanceChange = 1 - scale
@@ -1250,25 +1736,39 @@ struct PhotoGallerySheet: View {
     }
 
     private func updatePinch(_ value: MagnifyGesture.Value) {
-        guard dragStart == nil, zoomTask == nil else { return }
+        guard dragStart == nil, zoomTask == nil, preview == nil, !showsSwipePractice, !undoIsAnimating else { return }
         suppressCellActionsUntil = .now + .milliseconds(300)
         if gestureZoom == nil {
-            hasSeenZoomHint = true
-            gestureZoom = GestureZoom(start: columnCount)
+            gestureZoom = GestureZoom(start: columnCount, singlePhotoID: columnCount == 1 ? centeredPhotoID : nil)
             zoomFocus = captureFocus(at: value.startLocation)
             PhotoGalleryTrace.record("pinch.start", "columns=\(columnCount) anchorIndex=\(traceIndex(zoomFocus?.id)) point=\(value.startLocation)")
         }
         guard var gesture = gestureZoom else { return }
         gesture.update(scale: value.magnification)
         if gesture.releaseStep != 0, !gesture.gaveThresholdFeedback,
-           gesture.start + gesture.releaseStep != 0 || zoomFocus != nil {
+           gesture.start + gesture.releaseStep != 0 || gesture.singlePhotoID != nil {
             gesture.gaveThresholdFeedback = true
             UISelectionFeedbackGenerator().selectionChanged()
             PhotoGalleryTrace.record("pinch.threshold", "from=\(gesture.start) step=\(gesture.releaseStep) scale=\(value.magnification)")
         }
         gestureZoom = gesture
         displayedColumns = gesture.layoutColumns
-        zoomStretch = gesture.stretch
+        if gesture.start == 1, gesture.displacement < 0,
+           let id = gesture.singlePhotoID,
+           let motion = singlePhotoMotion ?? makeSinglePhotoMotion(id: id, returning: false) {
+            zoomStretch = 0
+            let progress = min(1, -gesture.displacement)
+            let scale = 1 + 0.34 * progress
+            var frame = motion.gridFrame.insetBy(dx: -motion.gridFrame.width * (scale - 1) / 2,
+                                                  dy: -motion.gridFrame.height * (scale - 1) / 2)
+            frame.origin.y += (viewportSize.height / 2 - frame.midY) * progress * 0.25
+            singlePhotoMotion = motion.withFrame(frame, gap: 96 * progress,
+                                                 neighbors: 1 - 0.6 * progress,
+                                                 backdrop: min(1, progress * 2))
+        } else {
+            singlePhotoMotion = nil
+            zoomStretch = gesture.stretch
+        }
         PhotoGalleryTrace.record("pinch.scale", "scale=\(value.magnification) display=\(displayedColumns) stretch=\(zoomStretch)", sampled: true, duringZoom: true)
     }
 
@@ -1279,36 +1779,48 @@ struct PhotoGallerySheet: View {
         let step = cancelled ? 0 : gesture.releaseStep
         let target = min(3, max(1, gesture.start + step))
         PhotoGalleryTrace.record("pinch.end", "from=\(gesture.start) to=\(target) display=\(displayedColumns) cancelled=\(cancelled)")
-        if !cancelled, gesture.start == 1, step == -1, let id = zoomFocus?.id {
+        if let motion = singlePhotoMotion {
             zoomFocus = nil
             zoomStretch = 0
-            openSinglePhoto(id, feedback: false)
+            if step == -1 {
+                settleSinglePhoto(motion, toSingle: true, advancesPractice: true)
+            } else {
+                settleSinglePhoto(motion, toSingle: false, advancesPractice: false)
+            }
         } else {
             settleZoom(at: target, feedback: false)
+            if target != gesture.start {
+                let expected = [3, 2, 1, 0, 1, 2, 3]
+                let current = zoomPracticeStep
+                if current < 6, gesture.start == expected[current], target == expected[current + 1] {
+                    completeZoomPractice(from: current, to: current + 1)
+                }
+            }
         }
     }
 
-    private func changeZoom(by step: Int, isDemonstration: Bool = false) {
-        guard gestureZoom == nil, zoomTask == nil else { return }
+    private func changeZoom(by step: Int) {
+        guard gestureZoom == nil, zoomTask == nil, !undoIsAnimating else { return }
+        if let preview, preview.browsesBySwiping {
+            guard step > 0 else { return }
+            showsDisplayOptions = false
+            closeSinglePhoto(lastPreviewPhotoID ?? preview.startID)
+            return
+        }
         let point = CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2)
-        if columnCount == 1 && step < 0 && !isDemonstration {
-            if let id = nearestPhoto(at: point)?.key ?? ordered.first?.id { openSinglePhoto(id) }
+        if columnCount == 1 && step < 0 {
+            if let id = centeredPhotoID, let motion = makeSinglePhotoMotion(id: id, returning: false) {
+                UISelectionFeedbackGenerator().selectionChanged()
+                singlePhotoMotion = motion
+                settleSinglePhoto(motion, toSingle: true, advancesPractice: false)
+            }
             return
         }
         let target = min(3, max(1, columnCount + step))
         guard target != columnCount else { return }
-        if !isDemonstration { hasSeenZoomHint = true }
-        PhotoGalleryTrace.record("zoom.request", "from=\(columnCount) to=\(target) demo=\(isDemonstration)")
+        PhotoGalleryTrace.record("zoom.request", "from=\(columnCount) to=\(target)")
         zoomFocus = captureFocus(at: point)
-        settleZoom(at: target, feedback: !isDemonstration)
-    }
-
-    private func openSinglePhoto(_ id: String, feedback: Bool = true) {
-        hasSeenZoomHint = true
-        returnPhotoID = nil
-        PhotoGalleryTrace.record("preview.zoom", "index=\(traceIndex(id))")
-        preview = PhotoPreviewSelection(startID: id, batchIDs: [], browsesBySwiping: true)
-        if feedback { UISelectionFeedbackGenerator().selectionChanged() }
+        settleZoom(at: target, feedback: true)
     }
 
     private func captureFocus(at point: CGPoint) -> ZoomFocus? {
@@ -1401,10 +1913,19 @@ struct PhotoGallerySheet: View {
         zoomTask?.cancel()
         zoomTask = nil
         gestureZoom = nil
+        singlePhotoMotion = nil
         zoomFocus = nil
         displayedColumns = CGFloat(columnCount)
         zoomStretch = 0
-        grid = PhotoGalleryGeometry(groups: groups, width: viewportSize.width,
+        var layoutGroups = groups
+        if zoomPracticeStep < 2, swipePracticeStep < 2, !groups.isEmpty {
+            layoutGroups.insert(practiceGroup(items: Array(swipeExamples.dropFirst(swipePracticeStep))), at: 0)
+        }
+        var placementGroups = PhotoGalleryWeekGrouping.groups(from: items, customRanges: dateRanges.ranges)
+        if zoomPracticeStep < 2, swipePracticeStep < 2, !placementGroups.isEmpty {
+            placementGroups.insert(practiceGroup(items: swipeExamples), at: 0)
+        }
+        grid = PhotoGalleryGeometry(groups: layoutGroups, placementGroups: placementGroups, width: viewportSize.width,
                                     headerHeight: dateHeaderHeight, square: usesSquareGrid)
         PhotoGalleryTrace.record("ready", "viewport=\(viewportSize) groups=\(groups.count) height=\(grid.height(columns: displayedColumns))")
     }
@@ -1443,6 +1964,16 @@ struct PhotoGallerySheet: View {
 
     private func updateVisibleAssets(_ cellFrames: [String: CGRect]) {
         let bounds = CGRect(origin: .zero, size: viewportSize)
+        let nearby = bounds.insetBy(dx: 0, dy: -bounds.height)
+        let nearest = cellFrames
+            .filter { $0.value.intersects(nearby) }
+            .sorted {
+                let first = abs($0.value.midY - bounds.midY)
+                let second = abs($1.value.midY - bounds.midY)
+                return first == second ? $0.key < $1.key : first < second
+            }
+            .prefix(12).map(\.key)
+        if nearest != thumbnailPrefetchIDs { thumbnailPrefetchIDs = nearest }
         let visibleVideos = cellFrames
             .filter { id, frame in
                 guard videoIDs.contains(id), frame.height > 0 else { return false }
@@ -1454,26 +1985,12 @@ struct PhotoGallerySheet: View {
                 let right = abs(rhs.value.midY - bounds.midY)
                 return left == right ? lhs.key < rhs.key : left < right
             }
-        let candidates = visibleVideos.prefix(inlineVideoLimit).map(\.key)
-        if candidates != videoCandidates { videoCandidates = candidates }
-    }
-
-    private var inlineVideoLimit: Int {
-        switch thermalState {
-        case .nominal: 2
-        case .fair: 1
-        default: 0
-        }
-    }
-
-    private var inlinePlaybackAllowed: Bool {
-        inlineVideoLimit > 0 && scenePhase == .active && !reduceMotion && !selecting
-            && gestureZoom == nil && zoomTask == nil
-            && preview == nil && actions == nil && !manager && editingGroup == nil
+        visibleVideoIDs = Set(visibleVideos.prefix(6).map(\.key))
     }
 
     private func playsInline(_ item: PhotoMapItem) -> Bool {
-        inlinePlaybackAllowed && visibleVideoIDs.contains(item.id)
+        visibleVideoIDs.contains(item.id) && scenePhase == .active && !reduceMotion && !selecting
+            && preview == nil && singlePhotoMotion == nil && actions == nil && !manager && editingGroup == nil
     }
 
     private var galleryZoomDelta: CGFloat? {
@@ -1485,7 +2002,7 @@ struct PhotoGallerySheet: View {
     }
 
     private var pinnedDateGroup: PhotoGalleryWeekGroup? {
-        let top = galleryZoomDelta.map(viewportTop(for:)) ?? contentTop
+        let top = singlePhotoMotion?.gridTop ?? galleryZoomDelta.map(viewportTop(for:)) ?? contentTop
         return grid.group(at: top + galleryToolbarHeight, columns: displayedColumns)
     }
 
@@ -1493,8 +2010,11 @@ struct PhotoGallerySheet: View {
         let height = grid.height(columns: displayedColumns)
         let delta = galleryZoomDelta
         let target = delta.flatMap { change in zoomFocus.map { $0.initialScrollY + change } }
-        let top = delta.map(viewportTop(for:)) ?? contentTop
-        let drawingIsLocked = delta != nil
+        let motion = singlePhotoMotion
+        let top = motion?.gridTop ?? delta.map(viewportTop(for:)) ?? contentTop
+        let drawingIsLocked = delta != nil || motion != nil
+        let neighbors = motion?.neighbors ?? (preview?.browsesBySwiping == true ? 0 : 1)
+        let returningIDs = Set(gridUndo?.photos.map(\.id) ?? [])
         let scale = 1 + zoomStretch
         let pivot = CGPoint(x: zoomFocus?.screenPoint.x ?? width / 2,
                             y: top + (zoomFocus?.screenPoint.y ?? viewportSize.height / 2))
@@ -1509,21 +2029,26 @@ struct PhotoGallerySheet: View {
         return ZStack(alignment: .topLeading) {
             ForEach(visibleGroups) { group in
                 ForEach(group.cells) { cell in
-                    let rect = cell.rect
+                    let rect = motion?.position(of: cell.rect) ?? cell.rect
                     let size = CGSize(width: rect.width * scale, height: rect.height * scale)
                     galleryCell(cell.item, size: size)
                         .frame(width: size.width, height: size.height)
                         .offset(x: pivot.x + (rect.minX - pivot.x) * scale,
                                 y: pivot.y + (rect.minY - pivot.y) * scale)
+                        .opacity(cell.id == motion?.item.id || returningIDs.contains(cell.id) ? 0 : neighbors)
+                        .animation(reduceMotion ? nil : (gridUndo != nil ? PhotoUndoArrival.animation :
+                            .spring(response: 0.55, dampingFraction: 0.84)),
+                                   value: compactionRevision)
                 }
             }
             ForEach(visibleGroups) { group in
                 dateHeader(group.group)
                     .frame(width: max(0, width - 8), height: dateHeaderHeight)
                     .offset(x: 4, y: group.top)
-                    .opacity(group.id == pinnedID ? 0 : 1)
+                    .opacity(group.id == pinnedID ? 0 : 1 - singleBackdropOpacity)
                     .allowsHitTesting(group.id != pinnedID)
                     .accessibilityHidden(group.id == pinnedID)
+                    .animation(gridUndo != nil ? PhotoUndoArrival.animation : nil, value: compactionRevision)
                     .zIndex(1)
             }
         }
@@ -1539,44 +2064,115 @@ struct PhotoGallerySheet: View {
         }
     }
 
+    @ViewBuilder
+    private var pinnedMetadataRow: some View {
+        if pinnedDateGroup != nil || singlePhotoHeaderItem != nil {
+            ZStack {
+                if let group = pinnedDateGroup, singleBackdropOpacity < 1 {
+                    dateHeader(group)
+                        .opacity(1 - singleBackdropOpacity)
+                        .allowsHitTesting(singlePhotoMotion == nil)
+                        .accessibilityHidden(singlePhotoMotion != nil)
+                }
+                if let item = singlePhotoHeaderItem {
+                    let date = item.date?.formatted(
+                        .dateTime.year().month().day().hour().minute()
+                            .locale(Locale(identifier: "zh_CN"))) ?? "拍摄时间未知"
+                    let size = singlePhotoFileSizes[item.id].map {
+                        ByteCountFormatter.string(fromByteCount: $0, countStyle: .file)
+                    } ?? (unavailableSinglePhotoSizes.contains(item.id) ? "大小未知" : "正在读取大小")
+                    metadataRow(title: date, detail: size)
+                        .opacity(singleBackdropOpacity)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(singleBackdropOpacity < 1)
+                }
+            }
+            .frame(height: dateHeaderHeight)
+            .padding(.horizontal, 4)
+        }
+    }
+
     private func dateHeader(_ group: PhotoGalleryWeekGroup) -> some View {
         Button {
             guard pinch == nil, gestureZoom == nil, zoomTask == nil,
                   ContinuousClock.now >= suppressCellActionsUntil else { return }
             editingGroup = group
         } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(group.label)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(BrandTheme.ink)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.8)
-                if group.isCustom {
-                    Text("自定义").font(.caption2.weight(.medium)).foregroundStyle(BrandTheme.pine)
-                }
-                Spacer(minLength: 4)
-                Text("\(group.items.count) 项").font(.caption.monospacedDigit())
-                    .foregroundStyle(BrandTheme.ink.opacity(0.58))
-                if group.start != nil {
-                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
-                        .foregroundStyle(BrandTheme.ink.opacity(0.5))
-                }
-            }
-            .padding(.horizontal, 2)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            metadataRow(title: group.label, detail: "\(group.items.count) 项",
+                        showsCustom: group.isCustom, showsChevron: group.start != nil)
         }
         .buttonStyle(PhotoGalleryStableButtonStyle())
         .disabled(group.start == nil)
         .accessibilityHint(group.start == nil ? "" : "调整此分组的开始和结束日期")
     }
 
+    private func metadataRow(title: String, detail: String, showsCustom: Bool = false,
+                             showsChevron: Bool = false) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(title)
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
+            if showsCustom {
+                Text("自定义").font(.caption2.weight(.medium)).foregroundStyle(BrandTheme.pine)
+            }
+            Spacer(minLength: 4)
+            Text(detail)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .layoutPriority(1)
+            if showsChevron {
+                Image(systemName: "chevron.right")
+                    .accessibilityHidden(true)
+            }
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(BrandTheme.ink)
+        .padding(.horizontal, 2)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    }
+
+    private var swipeExamples: [PhotoMapItem] {
+        (0..<2).map { index in
+            PhotoMapItem(id: "swipe-practice-photo-\(index)", date: nil, lat: 0, lng: 0, isVideo: false,
+                         duration: 0, modifiedAt: nil, pixelWidth: 1086, pixelHeight: 1448)
+        }
+    }
+
+    private func practiceGroup(items: [PhotoMapItem]) -> PhotoGalleryWeekGroup {
+        PhotoGalleryWeekGroup(id: "swipe-practice", label: "手势练习", items: items)
+    }
+
+    @ViewBuilder
     private func galleryCell(_ item: PhotoMapItem, size: CGSize) -> some View {
         let shortSide = min(size.width, size.height)
         let playScale = min(1, shortSide / 96)
         let durationScale = min(1, size.width / 116, size.height / 76)
         let durationOpacity = min(1, max(0, (durationScale - 0.50) / 0.16))
-        return Button {
-            let blocked = gestureZoom != nil || zoomTask != nil || pinch != nil || ContinuousClock.now < suppressCellActionsUntil
+        if let exampleIndex = swipeExamples.firstIndex(where: { $0.id == item.id }) {
+            let imageName = ["SwipePracticeThree", "SwipePracticeTwo"][exampleIndex]
+            if showsSwipePractice && exampleIndex == zoomPracticeStep {
+                PhotoSwipePracticeCard(imageName: imageName,
+                                       size: size, direction: exampleIndex == 1 ? 1 : -1) {
+                    swipePracticeStep = exampleIndex + 1
+                }
+            } else {
+                Image(imageName)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size.width, height: size.height)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+        } else {
+        PhotoSwipeSurface(size: size,
+                                 isEnabled: !selecting && gestureZoom == nil && zoomTask == nil && pinch == nil && !undoIsAnimating,
+                                 onInteraction: { suppressCellActionsUntil = .now + .milliseconds(300) },
+                                 onLeft: {
+            do { try review.stage([item]); return true }
+            catch { message = error.localizedDescription; return false }
+        }) {
+            Button {
+            let blocked = gestureZoom != nil || zoomTask != nil || pinch != nil || undoIsAnimating
+                || ContinuousClock.now < suppressCellActionsUntil
             PhotoGalleryTrace.record("cell.tap", "index=\(traceIndex(item.id)) blocked=\(blocked) pinchActive=\(pinch != nil) selecting=\(selecting)")
             guard !blocked else { return }
             if selecting { toggle(item.id) }
@@ -1652,11 +2248,17 @@ struct PhotoGallerySheet: View {
             guard gestureZoom == nil, zoomTask == nil, pinch == nil, ContinuousClock.now >= suppressCellActionsUntil else { return }
             selecting = true; selection.insert(item.id); justLongPressedID = item.id
         })
+        }
         .accessibilityLabel(item.isVideo ? "视频" : "照片")
         .accessibilityValue(item.durationLabel ?? "")
         .accessibilityAddTraits(selection.contains(item.id) ? .isSelected : [])
         .accessibilityAction(named: "选择") { selecting = true; selection.insert(item.id) }
         .accessibilityAction(named: "预览") { preview = PhotoPreviewSelection(startID: item.id, batchIDs: []) }
+        .accessibilityAction(named: "加入待删除") {
+            do { try review.stage([item]) }
+            catch { message = error.localizedDescription }
+        }
+    }
     }
 
     private var selectionBar: some View {
@@ -1709,6 +2311,24 @@ struct PhotoGallerySheet: View {
     private func updateRange(to end: Int) {
         guard let start = dragStart, ordered.indices.contains(start), ordered.indices.contains(end) else { return }
         selection = PhotoSelectionRange.applying(ids: ordered.map(\.id), from: start, to: end, baseline: baseline, adding: dragAdds)
+    }
+}
+
+private struct PhotoUndoArrival: ViewModifier {
+    static let animation = Animation.timingCurve(0.18, 0.78, 0.24, 1, duration: 0.35)
+
+    let rect: CGRect
+    let viewportWidth: CGFloat
+    let fromLeft: Bool
+    let arrived: Bool
+
+    func body(content: Content) -> some View {
+        let clearance = rect.height * 0.15 + 12
+        let horizontal = fromLeft ? -(rect.maxX + clearance) : viewportWidth - rect.minX + clearance
+        content
+            .rotationEffect(.degrees(arrived ? 0 : (fromLeft ? -11 : 11)))
+            .position(x: rect.midX, y: rect.midY)
+            .offset(x: arrived ? 0 : horizontal, y: arrived ? 0 : min(44, rect.height * 0.24))
     }
 }
 
@@ -1821,7 +2441,8 @@ private struct PhotoGalleryGeometry {
 
     init() {}
 
-    init(groups: [PhotoGalleryWeekGroup], width: CGFloat, headerHeight: CGFloat, square: Bool) {
+    init(groups: [PhotoGalleryWeekGroup], placementGroups: [PhotoGalleryWeekGroup],
+         width: CGFloat, headerHeight: CGFloat, square: Bool) {
         guard width > 20 else { return }
         self.groups = groups
         for (section, group) in groups.enumerated() {
@@ -1829,11 +2450,51 @@ private struct PhotoGalleryGeometry {
         }
         sections = (1...3).map { count in
             let cellWidth = (width - 8 - 6 * CGFloat(count - 1)) / CGFloat(count)
+            let placementItems = Dictionary(uniqueKeysWithValues: placementGroups.map { ($0.id, $0.items) })
             var top: CGFloat = 4
             return groups.map { group in
                 var nextY = Array(repeating: top + headerHeight, count: count)
-                let frames = group.items.enumerated().map { index, photo in
-                    let column = square ? index % count : nextY.indices.min { nextY[$0] < nextY[$1] } ?? 0
+                var originalY = Array(repeating: CGFloat.zero, count: count)
+                var columnsByID: [String: Int] = [:]
+                let originalItems = placementItems[group.id] ?? group.items
+                for (index, photo) in originalItems.enumerated() {
+                    let column: Int
+                    if group.id == "swipe-practice" {
+                        column = index % count
+                    } else {
+                        column = square ? index % count : originalY.indices.min { originalY[$0] < originalY[$1] } ?? 0
+                    }
+                    columnsByID[photo.id] = column
+                    originalY[column] += (square ? cellWidth : cellWidth / photo.galleryAspectRatio) + 6
+                }
+                if group.id == "swipe-practice" {
+                    for (index, photo) in group.items.enumerated() {
+                        columnsByID[photo.id] = index % count
+                    }
+                }
+                if group.id != "swipe-practice" {
+                    let visibleIDs = Set(group.items.map(\.id))
+                    for (index, removed) in originalItems.enumerated() where !visibleIDs.contains(removed.id) {
+                        var vacancyIndex = index
+                        var vacancyColumn = columnsByID[removed.id] ?? 0
+                        while true {
+                            let later = originalItems.indices.dropFirst(vacancyIndex + 1)
+                            if later.contains(where: {
+                                visibleIDs.contains(originalItems[$0].id) && columnsByID[originalItems[$0].id] == vacancyColumn
+                            }) { break }
+                            guard let replacement = later.first(where: {
+                                visibleIDs.contains(originalItems[$0].id) && (columnsByID[originalItems[$0].id] ?? 0) > vacancyColumn
+                            }) else { break }
+                            let replacementID = originalItems[replacement].id
+                            let nextVacancyColumn = columnsByID[replacementID] ?? vacancyColumn
+                            columnsByID[replacementID] = vacancyColumn
+                            vacancyIndex = replacement
+                            vacancyColumn = nextVacancyColumn
+                        }
+                    }
+                }
+                let frames = group.items.map { photo in
+                    let column = columnsByID[photo.id] ?? 0
                     let height = square ? cellWidth : cellWidth / photo.galleryAspectRatio
                     let rect = CGRect(x: 4 + CGFloat(column) * (cellWidth + 6), y: nextY[column],
                                       width: cellWidth, height: height)
@@ -2151,6 +2812,7 @@ private enum PhotoGalleryWeekGrouping {
 }
 
 @MainActor
+@Observable
 final class PhotoThumbnailCache {
     static func key(for item: PhotoMapItem, ratio: CGFloat) -> String {
         "\(item.id)/\(item.modifiedAt?.timeIntervalSinceReferenceDate ?? 0)/\(ratio)"
@@ -2160,7 +2822,7 @@ final class PhotoThumbnailCache {
         CGSize(width: ceil(min(length, length * ratio)), height: ceil(min(length, length / ratio)))
     }
 
-    final class Thumbnail: Sendable {
+    final class Thumbnail {
         let image: UIImage
         let pixelLength: CGFloat
 
@@ -2170,79 +2832,37 @@ final class PhotoThumbnailCache {
         }
     }
 
-    private struct Request: Hashable {
-        let key: String
-        let length: CGFloat
-    }
-
-    private let images = NSCache<NSString, Thumbnail>()
-    private var jobs: [Request: Task<Void, Never>] = [:]
-    private var queue: [Request] = []
-    private var items: [Request: (PhotoMapItem, CGFloat)] = [:]
-    private var waiters: [Request: [UUID: CheckedContinuation<Thumbnail?, Never>]] = [:]
+    @ObservationIgnored private let images = NSCache<NSString, Thumbnail>()
+    private(set) var revision = 0
 
     init() {
-        images.totalCostLimit = 96 * 1024 * 1024
+        images.totalCostLimit = 160 * 1024 * 1024
     }
 
-    subscript(key: String) -> Thumbnail? { images.object(forKey: key as NSString) }
-
-    func load(_ item: PhotoMapItem, ratio: CGFloat, length: CGFloat) async -> Thumbnail? {
-        let request = Request(key: Self.key(for: item, ratio: ratio), length: length)
-        if let cached = self[request.key], cached.pixelLength >= length { return cached }
-        let id = UUID()
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                guard !Task.isCancelled else { continuation.resume(returning: nil); return }
-                waiters[request, default: [:]][id] = continuation
-                guard jobs[request] == nil, items[request] == nil else { return }
-                items[request] = (item, ratio)
-                queue.append(request)
-                startQueuedRequests()
-            }
-        } onCancel: {
-            Task { @MainActor in
-                waiters[request]?.removeValue(forKey: id)?.resume(returning: nil)
-                if waiters[request]?.isEmpty == true {
-                    waiters.removeValue(forKey: request)
-                    if let job = jobs[request] {
-                        job.cancel()
-                    } else {
-                        queue.removeAll { $0 == request }
-                        items.removeValue(forKey: request)
-                    }
-                }
-            }
-        }
+    subscript(key: String) -> Thumbnail? {
+        _ = revision
+        return images.object(forKey: key as NSString)
     }
 
-    private func startQueuedRequests() {
-        while jobs.count < 3, !queue.isEmpty {
-            let request = queue.removeFirst()
-            guard let (item, ratio) = items.removeValue(forKey: request) else { continue }
-            jobs[request] = Task {
-                let size = Self.targetSize(length: request.length, ratio: ratio)
-                let image = await PhotoLibraryImages.thumbnail(id: item.id, targetSize: size, isVideo: item.isVideo)
-                let thumbnail = image.map { Thumbnail(image: $0, pixelLength: request.length) }
-                if let thumbnail, (self[request.key]?.pixelLength ?? 0) < request.length {
-                    let bitmap = thumbnail.image.cgImage
-                    let cost = bitmap.map { $0.bytesPerRow * $0.height } ?? 0
-                    images.setObject(thumbnail, forKey: request.key as NSString, cost: cost)
-                }
-                jobs.removeValue(forKey: request)
-                if let listeners = waiters.removeValue(forKey: request) {
-                    // A new view may have joined while a cancelled request was finishing.
-                    if Task.isCancelled {
-                        waiters[request] = listeners
-                        items[request] = (item, ratio)
-                        queue.append(request)
-                    } else {
-                        let result = self[request.key].flatMap { $0.pixelLength >= request.length ? $0 : nil } ?? thumbnail
-                        for listener in listeners.values { listener.resume(returning: result) }
-                    }
-                }
-                startQueuedRequests()
-            }
+    func insert(_ thumbnail: Thumbnail, for key: String) {
+        guard (self[key]?.pixelLength ?? 0) < thumbnail.pixelLength else { return }
+        let bitmap = thumbnail.image.cgImage
+        let cost = bitmap.map { $0.bytesPerRow * $0.height } ?? 0
+        images.setObject(thumbnail, forKey: key as NSString, cost: cost)
+        revision &+= 1
+    }
+
+    @MainActor
+    func preload(_ items: ArraySlice<PhotoMapItem>, length: CGFloat = 768) async {
+        for item in items {
+            guard !Task.isCancelled else { return }
+            let ratio = item.galleryAspectRatio
+            let key = Self.key(for: item, ratio: ratio)
+            guard (self[key]?.pixelLength ?? 0) < length,
+                  let image = await PhotoLibraryImages.image(
+                    id: item.id, targetSize: Self.targetSize(length: length, ratio: ratio), allowsNetwork: false
+                  ), !Task.isCancelled else { continue }
+            insert(Thumbnail(image: image, pixelLength: length), for: key)
         }
     }
 }
@@ -2257,7 +2877,6 @@ struct PhotoAssetThumbnail: View {
     @Environment(\.displayScale) private var displayScale
     @State private var image: UIImage?
     @State private var imageItemID: String?
-    @Environment(\.scenePhase) private var scenePhase
     @State private var isNearViewport = false
 
     private var thumbnailKey: String {
@@ -2296,26 +2915,22 @@ struct PhotoAssetThumbnail: View {
                         let viewportHeight = galleryViewport.height
                         return frame.height > 0 && frame.maxY > -viewportHeight && frame.minY < viewportHeight * 2
                     } action: { isNearViewport = $0 }
-                    .task(id: "\(thumbnailKey)/\(requestLength)/\(loadsImage)/\(scenePhase == .active)") {
-                        guard loadsImage, requestLength > 0 else { return }
-                        if let cached = cache?[thumbnailKey] {
-                            image = cached.image
-                            imageItemID = item.id
-                            if cached.pixelLength >= requestLength { return }
+                    .task(id: "\(thumbnailKey)/\(requestLength)/\(loadsImage)") {
+                        guard loadsImage, width > 0, height > 0 else { return }
+                        if let cache {
+                            if let cached = cache[thumbnailKey] {
+                                image = cached.image
+                                imageItemID = item.id
+                            }
+                            guard !Task.isCancelled, (cache[thumbnailKey]?.pixelLength ?? 0) < requestLength else { return }
                         }
-                        guard scenePhase == .active else { return }
                         let size = PhotoThumbnailCache.targetSize(length: requestLength, ratio: aspectRatio)
                         var loaded: UIImage?
-                        for attempt in 0..<3 {
-                            guard !Task.isCancelled else { return }
-                            if let cache {
-                                loaded = await cache.load(item, ratio: aspectRatio, length: requestLength)?.image
-                            } else {
-                                loaded = await PhotoLibraryImages.thumbnail(id: item.id, targetSize: size, isVideo: item.isVideo)
-                            }
+                        for attempt in 0..<2 {
+                            loaded = await PhotoLibraryImages.image(id: item.id, targetSize: size)
                             guard !Task.isCancelled else { return }
                             if loaded != nil { break }
-                            if attempt < 2 { try? await Task.sleep(for: .milliseconds(attempt == 0 ? 500 : 1500)) }
+                            if attempt == 0 { try? await Task.sleep(for: .milliseconds(400)) }
                         }
                         guard let loaded else {
                             if galleryColumns != nil {
@@ -2326,6 +2941,7 @@ struct PhotoAssetThumbnail: View {
                         if galleryColumns != nil {
                             PhotoGalleryTrace.record("thumbnail.loaded", "target=\(requestLength) pixels=\(loaded.cgImage?.width ?? 0)x\(loaded.cgImage?.height ?? 0)", duringZoom: true)
                         }
+                        cache?.insert(.init(image: loaded, pixelLength: requestLength), for: thumbnailKey)
                         image = loaded
                         imageItemID = item.id
                     }
@@ -2387,11 +3003,356 @@ private struct PhotoGridVideoPreview: UIViewRepresentable {
     }
 }
 
+private struct PhotoZoomPracticeTitle: View {
+    let title: String
+    let handsApart: Bool
+    let reduceMotion: Bool
+
+    var body: some View {
+        Text(title)
+            .font(.custom("NotoSerifSC-Medium", size: 25, relativeTo: .title2))
+            .foregroundStyle(BrandTheme.rice)
+            .shadow(color: BrandTheme.cinnabar, radius: 0, x: -1.5)
+            .shadow(color: BrandTheme.cinnabar, radius: 0, x: 1.5)
+            .shadow(color: BrandTheme.cinnabar, radius: 0, y: -1.5)
+            .shadow(color: BrandTheme.cinnabar, radius: 0, y: 1.5)
+            .shadow(color: BrandTheme.ink.opacity(0.85), radius: 9, y: 3)
+            .scaleEffect(reduceMotion ? 1 : (handsApart ? 1.14 : 0.88))
+            .padding(.horizontal, 24)
+            .accessibilityLabel(title)
+    }
+}
+
+private struct PhotoSwipeTint: View {
+    let isLeft: Bool
+    let progress: CGFloat
+
+    var body: some View {
+        LinearGradient(
+            colors: isLeft ? [BrandTheme.cinnabar.opacity(0.72), .clear] :
+                [.clear, BrandTheme.pine.opacity(0.65)],
+            startPoint: .leading, endPoint: .trailing)
+            .blur(radius: 12)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .opacity(progress * 0.78)
+            .allowsHitTesting(false)
+    }
+}
+
+private struct PhotoSwipeActions: View {
+    let width: CGFloat
+    let offset: CGFloat
+    let progress: CGFloat
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        HStack {
+            actionIcon("arrow.right", color: BrandTheme.pine)
+                .opacity(offset > 12 ? progress : 0)
+        }
+        .padding(.horizontal, min(12, width * 0.08))
+        .frame(width: width, alignment: .leading)
+        .overlay(alignment: .trailing) {
+            deleteGlass.padding(.trailing, min(12, width * 0.08))
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private var deleteGlass: some View {
+        let inset = min(12, width * 0.08)
+        let exposed = max(0, min(width - 2 * inset, -offset - inset))
+        let height = min(42, width * 0.34, exposed)
+        return Image(systemName: "trash")
+            .font(.system(size: min(20, width * 0.17), weight: .semibold))
+            .foregroundStyle(BrandTheme.cinnabar.opacity(0.82))
+            .scaleEffect(0.3 + progress * 0.7)
+            .frame(width: exposed, height: height)
+            .background { deleteGlassShell }
+            .opacity(offset < 0 ? min(1, exposed / 18) * progress : 0)
+    }
+
+    @ViewBuilder
+    private var deleteGlassShell: some View {
+        if #available(iOS 26.0, *), !reduceTransparency {
+            Capsule().fill(.clear)
+                .glassEffect(.clear, in: Capsule())
+        } else {
+            Capsule()
+                .fill(.ultraThinMaterial)
+                .overlay { Capsule().fill(BrandTheme.rice.opacity(reduceTransparency ? 1 : 0.22)) }
+                .overlay { Capsule().strokeBorder(.white.opacity(0.65), lineWidth: 0.75) }
+        }
+    }
+
+    private func actionIcon(_ symbol: String, color: Color) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: min(20, width * 0.17), weight: .semibold))
+            .foregroundStyle(color)
+            .frame(width: min(42, width * 0.34), height: min(42, width * 0.34))
+            .background(BrandTheme.rice, in: Circle())
+            .scaleEffect(0.3 + progress * 0.7)
+    }
+}
+
+private struct PhotoSwipeSurface<Content: View>: View {
+    let size: CGSize
+    let isEnabled: Bool
+    let demonstrationOffset: CGFloat
+    let onInteraction: () -> Void
+    let onLeft: () -> Bool
+    let onRight: () -> Bool
+    let content: Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var drag = CGSize.zero
+    @State private var flightY: CGFloat = 0
+    @State private var isFlying = false
+    @State private var opacity: Double = 1
+
+    init(size: CGSize, isEnabled: Bool = true, demonstrationOffset: CGFloat = 0,
+         onInteraction: @escaping () -> Void = {},
+         onLeft: @escaping () -> Bool,
+         onRight: @escaping () -> Bool = { false },
+         @ViewBuilder content: () -> Content) {
+        self.size = size
+        self.isEnabled = isEnabled
+        self.demonstrationOffset = demonstrationOffset
+        self.onInteraction = onInteraction
+        self.onLeft = onLeft
+        self.onRight = onRight
+        self.content = content()
+    }
+
+    private var threshold: CGFloat { max(36, min(88, size.width * 0.28)) }
+    private var displayOffset: CGFloat { drag == .zero && !isFlying ? demonstrationOffset : drag.width }
+    private var progress: CGFloat { min(1, abs(displayOffset) / threshold) }
+    private var isLeft: Bool { displayOffset < 0 }
+
+    var body: some View {
+        ZStack {
+            PhotoSwipeActions(width: size.width, offset: displayOffset, progress: progress)
+            content
+                .overlay {
+                    PhotoSwipeTint(isLeft: isLeft, progress: progress)
+                }
+                .rotationEffect(.degrees(reduceMotion ? 0 : Double(max(-1, min(1, displayOffset / max(1, size.width)))) * 9
+                    + (isFlying ? (isLeft ? -8 : 8) : 0)),
+                    anchor: isLeft ? .bottomTrailing : .bottomLeading)
+                .offset(x: displayOffset, y: drag.height * 0.1 + flightY)
+                .opacity(opacity)
+        }
+        .frame(width: size.width, height: size.height)
+        .contentShape(Rectangle())
+        .modifier(PhotoHorizontalDrag(isEnabled: isEnabled && !isFlying, update: updateDrag))
+        .onChange(of: isEnabled) { _, enabled in
+            if !enabled && !isFlying { reset() }
+        }
+    }
+
+    private func updateDrag(_ translation: CGSize, state: UIGestureRecognizer.State) {
+        guard !isFlying else { return }
+        switch state {
+        case .began, .changed:
+            guard isEnabled else { return }
+            onInteraction()
+            drag = translation
+        case .ended:
+            guard isEnabled, drag != .zero, abs(translation.width) >= threshold,
+                  abs(translation.width) > abs(translation.height) * 1.2 else { reset(); return }
+            onInteraction()
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            isFlying = true
+            let left = translation.width < 0
+            withAnimation(.easeIn(duration: 0.28)) {
+                drag.width = left ? -(size.width + 150) : size.width + 150
+                flightY = size.height * 0.35
+            } completion: {
+                if left ? onLeft() : onRight() { return }
+                opacity = 0
+                drag = .zero
+                flightY = 0
+                isFlying = false
+                withAnimation(.easeOut(duration: 0.18)) { opacity = 1 }
+            }
+        case .cancelled, .failed:
+            reset()
+        default:
+            break
+        }
+    }
+
+    private func reset() {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+            drag = .zero
+            flightY = 0
+        }
+    }
+}
+
+private struct PhotoHorizontalDrag: ViewModifier {
+    let isEnabled: Bool
+    let update: (CGSize, UIGestureRecognizer.State) -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18, *) {
+            content.gesture(PhotoHorizontalPan(isEnabled: isEnabled, update: update))
+        } else {
+            content.simultaneousGesture(DragGesture(minimumDistance: 24, coordinateSpace: .global)
+                .onChanged { value in
+                    guard isEnabled, abs(value.translation.width) > abs(value.translation.height) * 1.2 else { return }
+                    update(value.translation, .changed)
+                }
+                .onEnded { value in update(value.translation, .ended) })
+        }
+    }
+}
+
+@available(iOS 18, *)
+private struct PhotoHorizontalPan: UIGestureRecognizerRepresentable {
+    let isEnabled: Bool
+    let update: (CGSize, UIGestureRecognizer.State) -> Void
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.cancelsTouchesInView = false
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        recognizer.isEnabled = isEnabled
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        let offset = recognizer.translation(in: recognizer.view?.window)
+        update(CGSize(width: offset.x, height: offset.y), recognizer.state)
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+            let velocity = pan.velocity(in: pan.view?.window)
+            return abs(velocity.x) > abs(velocity.y) * 1.2
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            other.view is UIScrollView && other is UIPanGestureRecognizer
+        }
+    }
+}
+
+private struct PhotoSwipePracticeCard: View {
+    let imageName: String
+    let size: CGSize
+    var direction: CGFloat = -1
+    let onSwipe: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var demonstrationOffset: CGFloat = 0
+    @State private var userIsDragging = false
+
+    var body: some View {
+        PhotoSwipeSurface(size: size, demonstrationOffset: userIsDragging ? 0 : demonstrationOffset,
+                          onInteraction: {
+            userIsDragging = true
+            demonstrationOffset = 0
+        }, onLeft: {
+            guard direction < 0 else { return false }
+            onSwipe(); return true
+        }, onRight: {
+            guard direction > 0 else { return false }
+            onSwipe(); return true
+        }) {
+            Image(imageName)
+                .resizable()
+                .scaledToFill()
+                .frame(width: size.width, height: size.height)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .overlay {
+            if !reduceMotion && !userIsDragging {
+                VStack(spacing: max(2, min(6, size.height * 0.04))) {
+                    Text(direction < 0 ? "👈" : "👉")
+                        .font(.system(size: min(54, size.width * 0.34)))
+                        .scaleEffect(0.8 + abs(demonstrationOffset) / max(1, size.width) * 0.65)
+                    Text(direction < 0 ? "左滑删除" : "右滑修图")
+                        .font(.system(size: min(15, max(10, size.width * 0.12)), weight: .bold, design: .rounded))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+                    .foregroundStyle(.white)
+                    .position(x: size.width * 0.52 + demonstrationOffset,
+                              y: size.height * 0.53)
+                    .shadow(color: .black.opacity(0.8), radius: 5, y: 2)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .task {
+            guard !reduceMotion else { return }
+            while !Task.isCancelled {
+                if userIsDragging {
+                    do { try await Task.sleep(for: .seconds(2)) }
+                    catch { break }
+                    userIsDragging = false
+                }
+                demonstrationOffset = 0
+                do {
+                    try await Task.sleep(for: .milliseconds(350))
+                    guard !userIsDragging else { continue }
+                    withAnimation(.easeInOut(duration: 0.85)) {
+                        demonstrationOffset = direction * min(74, size.width * 0.32)
+                    }
+                    try await Task.sleep(for: .milliseconds(1100))
+                    guard !userIsDragging else { continue }
+                    withAnimation(.easeOut(duration: 0.45)) { demonstrationOffset = 0 }
+                    try await Task.sleep(for: .milliseconds(600))
+                } catch { break }
+            }
+        }
+        .accessibilityLabel("练习照片")
+        .accessibilityAction(named: direction < 0 ? "左滑删除" : "右滑修图") { onSwipe() }
+    }
+}
+
+private enum GallerySinglePhotoLayout {
+    static let returnThreshold: CGFloat = 0.85
+    static let incomingScale: CGFloat = 0.96
+
+    static func frame(for item: PhotoMapItem, in size: CGSize) -> CGRect {
+        let ratio = item.galleryAspectRatio
+        let width = min(size.width * 0.91, size.height * 0.72 * ratio)
+        let height = width / ratio
+        return CGRect(x: (size.width - width) / 2, y: (size.height - height) / 2,
+                      width: width, height: height)
+    }
+
+    static func destination(in photos: [PhotoMapItem], after index: Int, swipingLeft: Bool) -> PhotoMapItem? {
+        if photos.indices.contains(index + 1) { return photos[index + 1] }
+        if swipingLeft, photos.indices.contains(index - 1) { return photos[index - 1] }
+        return nil
+    }
+}
+
 private struct LocalPhotoViewer: View {
     let items: [PhotoMapItem]
     let start: PhotoPreviewSelection
     let place: String
     let review: PhotoReviewStore
+    let practicesZoomOut: Bool
+    let thumbnailCache: PhotoThumbnailCache?
+    let hasPinchTransition: Bool
+    let undoDestination: PhotoMapItem?
+    let undoPhotos: ((CGSize) -> AnyView)?
+    let onClose: ((String) -> Void)?
+    let onPinch: ((String, CGFloat, Bool, Bool) -> Void)?
+    let onSwipeBackdropChange: (PhotoMapItem?) -> Void
+    let onSwipeBusyChange: (Bool) -> Void
+    let onRightSwipe: (PhotoMapItem) -> Void
     let onCurrentItemChange: (String) -> Void
     @Environment(AccountSession.self) private var session
     @Environment(\.dismiss) private var dismiss
@@ -2399,32 +3360,57 @@ private struct LocalPhotoViewer: View {
     @State private var currentID: String
     @State private var pageID: String?
     @State private var translation = CGSize.zero
+    @State private var singleSwipeDrag = CGSize.zero
+    @State private var isSingleSwipeFlying = false
+    @State private var singleSwipeHandoff: PhotoMapItem?
     @State private var actions: PhotoActionSelection?
     @State private var showsInfo = false
     @State private var manager = false
     @State private var message: String?
     @State private var feedback: String?
-    @State private var pinchInProgress = false
+    @GestureState private var pinchInProgress = false
+    @State private var practiceHandsApart = true
     @State private var showsComments = false
     @State private var shareFile: PhotoShareFile?
     @State private var sharedURL: URL?
     @State private var isPreparingShare = false
-    @State private var fileSizes: [String: Int64] = [:]
-    @State private var unavailableFileSizes = Set<String>()
 
     init(items: [PhotoMapItem], start: PhotoPreviewSelection, place: String,
-         review: PhotoReviewStore, onCurrentItemChange: @escaping (String) -> Void) {
+         review: PhotoReviewStore, practicesZoomOut: Bool = false,
+         thumbnailCache: PhotoThumbnailCache? = nil, hasPinchTransition: Bool = false,
+         undoDestination: PhotoMapItem? = nil,
+         undoPhotos: ((CGSize) -> AnyView)? = nil,
+         onClose: ((String) -> Void)? = nil,
+         onPinch: ((String, CGFloat, Bool, Bool) -> Void)? = nil,
+         onSwipeBusyChange: @escaping (Bool) -> Void = { _ in },
+         onRightSwipe: @escaping (PhotoMapItem) -> Void = { _ in },
+         onSwipeBackdropChange: @escaping (PhotoMapItem?) -> Void = { _ in },
+         onCurrentItemChange: @escaping (String) -> Void = { _ in }) {
         self.items = items
         self.start = start
         self.place = place
         self.review = review
+        self.practicesZoomOut = practicesZoomOut
+        self.thumbnailCache = thumbnailCache
+        self.hasPinchTransition = hasPinchTransition
+        self.undoDestination = undoDestination
+        self.undoPhotos = undoPhotos
+        self.onClose = onClose
+        self.onPinch = onPinch
+        self.onSwipeBusyChange = onSwipeBusyChange
+        self.onRightSwipe = onRightSwipe
+        self.onSwipeBackdropChange = onSwipeBackdropChange
         self.onCurrentItemChange = onCurrentItemChange
         _currentID = State(initialValue: start.startID)
         _pageID = State(initialValue: start.browsesBySwiping ? start.startID : nil)
     }
 
     private var visible: [PhotoMapItem] {
-        items.filter { !review.deletedIDs.contains($0.id) && !review.isExcluded($0) }
+        items.filter { !review.deletedIDs.contains($0.id) && !review.isExcluded($0) && !review.isPending($0.id) }
+    }
+    private func close() {
+        if let onClose { onClose(currentID) }
+        else { dismiss() }
     }
     private var browsing: [PhotoMapItem] { start.batchIDs.isEmpty ? visible : visible.filter { start.batchIDs.contains($0.id) } }
     private var item: PhotoMapItem? { browsing.first { $0.id == currentID } }
@@ -2433,29 +3419,21 @@ private struct LocalPhotoViewer: View {
     var body: some View {
         GeometryReader { geometry in
             ZStack {
-                Color.black.ignoresSafeArea()
+                if start.browsesBySwiping { Color.clear.contentShape(Rectangle()) }
+                else { Color.black.ignoresSafeArea() }
                 if start.browsesBySwiping {
-                    singlePhotoPager(size: geometry.size)
-                    LinearGradient(colors: [.clear, .black.opacity(0.72)], startPoint: .top, endPoint: .bottom)
-                        .frame(height: 300)
-                        .frame(maxHeight: .infinity, alignment: .bottom)
-                        .allowsHitTesting(false)
+                    singlePhotoContent(size: geometry.size)
                 } else if let item {
+                    PhotoSwipeSurface(size: geometry.size, isEnabled: !pinchInProgress, onLeft: {
+                        do { try review.stage(targets); return true }
+                        catch { message = error.localizedDescription; return false }
+                    }) {
                     PhotoReviewMedia(item: item, active: actions == nil && !showsInfo && !manager)
                         .padding(.top, 60).padding(.bottom, 150)
-                        .offset(x: translation.width * 0.3, y: translation.height * 0.15)
-                        .overlay(alignment: .center) {
-                            if abs(translation.width) > 25 {
-                                Label(translation.width < 0 ? "加入待删除" : "照片操作",
-                                      systemImage: translation.width < 0 ? "trash" : "slider.horizontal.3")
-                                    .font(.title3.bold()).padding(18)
-                                    .background(translation.width < 0 ? BrandTheme.cinnabar : BrandTheme.pine, in: Capsule())
-                                    .foregroundStyle(.white).allowsHitTesting(false)
-                            }
-                        }
                         .simultaneousGesture(DragGesture(minimumDistance: 20).onChanged { value in
                             guard !pinchInProgress else { return }
                             guard value.startLocation.y > 60, value.startLocation.y < geometry.size.height - (item.isVideo ? 205 : 150) else { return }
+                            guard abs(value.translation.height) > abs(value.translation.width) * 1.3 else { return }
                             translation = value.translation
                         }.onEnded { value in
                             guard !pinchInProgress else { translation = .zero; return }
@@ -2463,23 +3441,21 @@ private struct LocalPhotoViewer: View {
                             let delta = value.translation
                             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { translation = .zero }
                             switch PhotoPreviewGesture.action(translation: delta, width: geometry.size.width) {
-                            case .stage: stage()
-                            case .actions: openActions()
+                            case .stage, .actions: break
                             case .info: showsInfo = true
-                            case .close: dismiss()
+                            case .close: close()
                             case nil: break
                             }
                         })
+                    }
                 } else {
                     ContentUnavailableView("照片已移除或从地点剔除", systemImage: "photo.badge.exclamationmark", description: Text("返回地图可继续浏览；剔除项可在「整理」中恢复。"))
                         .foregroundStyle(.white)
                 }
-                if start.browsesBySwiping {
-                    singlePhotoChrome
-                } else {
+                if !start.browsesBySwiping {
                     VStack {
                         HStack {
-                            Button { dismiss() } label: { Image(systemName: "xmark") }.accessibilityLabel("关闭预览")
+                            Button { close() } label: { Image(systemName: "xmark") }.accessibilityLabel("关闭预览")
                             Spacer()
                             Text(item?.date?.formatted(date: .abbreviated, time: .omitted) ?? "地点照片").font(.subheadline)
                             Spacer()
@@ -2491,39 +3467,57 @@ private struct LocalPhotoViewer: View {
                 }
             }
         }
-        .simultaneousGesture(MagnifyGesture()
+        .simultaneousGesture(MagnifyGesture(minimumScaleDelta: 0.01)
+            .updating($pinchInProgress) { _, active, _ in active = true }
             .onChanged { value in
-                guard start.browsesBySwiping else { return }
-                pinchInProgress = true
-                translation = .zero
-                if value.magnification <= 0.85 { dismiss() }
+                onPinch?(currentID, value.magnification, false, false)
             }
-            .onEnded { _ in
-                Task {
-                    try? await Task.sleep(for: .milliseconds(300))
-                    pinchInProgress = false
-                }
-            })
+            .onEnded { value in
+                onPinch?(currentID, value.magnification, true, false)
+            }, isEnabled: start.browsesBySwiping && !isSingleSwipeFlying && singleSwipeHandoff == nil && undoDestination == nil)
+        .onChange(of: pinchInProgress) { _, active in
+            if active { singleSwipeDrag = .zero }
+            guard !active else { return }
+            Task { @MainActor in
+                if !pinchInProgress { onPinch?(currentID, 1, false, true) }
+            }
+        }
         .onAppear { onCurrentItemChange(currentID) }
-        .onChange(of: pageID) { _, id in
-            if let id, id != currentID { currentID = id }
+        .onChange(of: isSingleSwipeFlying || singleSwipeHandoff != nil || pinchInProgress || singleSwipeDrag != .zero) { _, busy in
+            onSwipeBusyChange(busy)
         }
-        .onChange(of: currentID) { _, id in
-            if !id.isEmpty {
-                onCurrentItemChange(id)
-                if start.browsesBySwiping && pageID != id { pageID = id }
+        .onChange(of: undoDestination?.id) { _, id in
+            guard let id, let undoDestination else { return }
+            singleSwipeDrag = .zero
+            singleSwipeHandoff = undoDestination
+            showPhoto(id)
+        }
+        .onDisappear {
+            if isSingleSwipeFlying { onSwipeBackdropChange(nil) }
+            isSingleSwipeFlying = false
+            singleSwipeDrag = .zero
+            singleSwipeHandoff = nil
+            onSwipeBusyChange(false)
+        }
+        .task(id: practicesZoomOut) {
+            guard practicesZoomOut, !reduceMotion else { return }
+            while !Task.isCancelled {
+                practiceHandsApart = true
+                do {
+                    try await Task.sleep(for: .milliseconds(300))
+                    withAnimation(.easeInOut(duration: 0.75)) { practiceHandsApart = false }
+                    try await Task.sleep(for: .milliseconds(1050))
+                } catch { break }
             }
         }
-        .task(id: currentID) {
-            guard start.browsesBySwiping, let item, fileSizes[item.id] == nil else { return }
-            try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled else { return }
-            let bytes = await PhotoAssetFileSize.bytes(for: item)
-            guard !Task.isCancelled else { return }
-            if let bytes { fileSizes[item.id] = bytes }
-            else { unavailableFileSizes.insert(item.id) }
+        .onChange(of: pageID) { _, id in
+            if let id, id != currentID, !pinchInProgress, !hasPinchTransition,
+               !isSingleSwipeFlying, undoDestination == nil {
+                singleSwipeDrag = .zero
+                showPhoto(id)
+            }
         }
-        .statusBarHidden()
+        .statusBarHidden(!start.browsesBySwiping)
         .sheet(item: $actions) { PhotoActionsScreen(selection: $0, store: review) }
         .sheet(isPresented: $manager) { PhotoReviewManager(store: review) }
         .sheet(isPresented: $showsComments) {
@@ -2548,7 +3542,7 @@ private struct LocalPhotoViewer: View {
                         LabeledContent("拍摄时间", value: item.date?.formatted() ?? "未知")
                         if let duration = item.durationLabel { LabeledContent("时长", value: duration) }
                         Text(start.browsesBySwiping
-                             ? "上滑下一张 · 下滑上一张 · 双指捏合返回单列"
+                             ? "左滑暂存删除 · 右滑下一张\n上滑下一张 · 下滑上一张 · 双指捏合返回单列"
                              : "上滑查看信息 · 下滑关闭预览\n左滑暂存删除 · 右滑打开照片操作")
                             .font(.caption)
                     }
@@ -2556,60 +3550,245 @@ private struct LocalPhotoViewer: View {
             }.presentationDetents([.medium, .large])
         }
         .onChange(of: browsing) { old, new in
-            guard !new.contains(where: { $0.id == currentID }) else { return }
+            guard !isSingleSwipeFlying, !new.contains(where: { $0.id == currentID }) else { return }
             let index = old.firstIndex { $0.id == currentID } ?? 0
-            currentID = new.isEmpty ? "" : new[min(index, new.count - 1)].id
+            singleSwipeDrag = .zero
+            singleSwipeHandoff = nil
+            showPhoto(new.isEmpty ? "" : new[min(index, new.count - 1)].id)
         }
         .alert("地点照片", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("知道了", role: .cancel) { message = nil }
         } message: { Text(message ?? "") }
     }
 
-    private func singlePhotoPager(size: CGSize) -> some View {
-        ScrollView(.vertical) {
-            LazyVStack(spacing: 0) {
-                ForEach(browsing) { photo in
-                    PhotoReviewMedia(
-                        item: photo,
-                        active: (!photo.isVideo || currentID == photo.id)
-                            && actions == nil && !showsInfo && !manager && !showsComments && shareFile == nil,
-                        showsVideoPoster: true
-                    )
-                    .frame(width: size.width, height: size.height)
-                    .id(photo.id)
+    private func singlePhotoContent(size: CGSize) -> some View {
+        ZStack {
+            singlePhotoPager(size: size)
+                .opacity(hasPinchTransition || undoDestination != nil ? 0 : 1)
+                .allowsHitTesting(undoDestination == nil)
+                .accessibilityHidden(hasPinchTransition || undoDestination != nil)
+            if undoDestination != nil { undoPhotos?(size) }
+            singlePhotoChrome
+                .opacity(hasPinchTransition ? 0 : 1)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: hasPinchTransition)
+                .allowsHitTesting(!hasPinchTransition)
+                .accessibilityHidden(hasPinchTransition)
+            if practicesZoomOut && !hasPinchTransition && undoDestination == nil {
+                PhotoZoomPracticeTitle(title: "双指捏合返回单列",
+                                       handsApart: practiceHandsApart,
+                                       reduceMotion: reduceMotion)
+                    .allowsHitTesting(false)
+                if !reduceMotion {
+                    GeometryReader { geometry in
+                        Text("👉")
+                            .position(x: practiceHandsApart ? geometry.size.width * 0.17 : geometry.size.width * 0.38,
+                                      y: practiceHandsApart ? geometry.size.height * 0.78 : geometry.size.height * 0.60)
+                        Text("👉")
+                            .rotationEffect(.degrees(180))
+                            .position(x: practiceHandsApart ? geometry.size.width * 0.83 : geometry.size.width * 0.62,
+                                      y: practiceHandsApart ? geometry.size.height * 0.22 : geometry.size.height * 0.40)
+                    }
+                    .font(.system(size: 58))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
             }
-            .scrollTargetLayout()
         }
-        .scrollIndicators(.hidden)
-        .scrollTargetBehavior(.paging)
-        .scrollPosition(id: $pageID)
+        .accessibilityAction(.escape) { close() }
+    }
+
+    private func singlePhotoPager(size: CGSize) -> some View {
+        let photos = browsing
+        let currentIndex = photos.firstIndex { $0.id == currentID }
+        let incoming = currentIndex.flatMap {
+            GallerySinglePhotoLayout.destination(in: photos, after: $0, swipingLeft: singleSwipeDrag.width < 0)
+        }
+        return ScrollViewReader { scroll in
+            ZStack {
+                ScrollView(.vertical) {
+                    LazyVStack(spacing: 0) {
+                        ForEach(photos) { photo in
+                            let awaitsHandoff = singleSwipeHandoff?.id == photo.id
+                            singlePhotoPage(photo, incoming: photo.id == currentID ? incoming : nil, size: size)
+                                .frame(width: size.width, height: size.height)
+                                .onGeometryChange(for: Bool.self) { geometry in
+                                    awaitsHandoff && abs(geometry.frame(in: .named("singlePhotoPager")).minY) < 1
+                                } action: { centered in
+                                    if centered && singleSwipeHandoff?.id == photo.id { singleSwipeHandoff = nil }
+                                }
+                                .id(photo.id)
+                        }
+                    }
+                    .scrollTargetLayout()
+                }
+                .coordinateSpace(name: "singlePhotoPager")
+                .scrollIndicators(.hidden)
+                .scrollTargetBehavior(.paging)
+                .scrollPosition(id: Binding(get: { pageID }, set: { id in
+                    if !isSingleSwipeFlying && singleSwipeHandoff == nil { pageID = id }
+                }))
+                .opacity(singleSwipeHandoff == nil ? 1 : 0)
+                .allowsHitTesting(!isSingleSwipeFlying && singleSwipeHandoff == nil)
+                .accessibilityHidden(singleSwipeHandoff != nil)
+
+                if let handoff = singleSwipeHandoff {
+                    singlePhotoPoster(handoff, size: size)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .task(id: singleSwipeHandoff?.id) {
+                guard let id = singleSwipeHandoff?.id else { return }
+                try? await Task.sleep(for: .milliseconds(120))
+                guard !Task.isCancelled, singleSwipeHandoff?.id == id else { return }
+                scroll.scrollTo(id, anchor: .top)
+                try? await Task.sleep(for: .milliseconds(120))
+                if !Task.isCancelled, singleSwipeHandoff?.id == id { singleSwipeHandoff = nil }
+            }
+        }
+    }
+
+    private func singlePhotoPage(_ photo: PhotoMapItem, incoming: PhotoMapItem?, size: CGSize) -> some View {
+        let isCurrent = photo.id == currentID
+        let drag = isCurrent ? singleSwipeDrag : .zero
+        let flying = isCurrent && isSingleSwipeFlying
+        let rect = GallerySinglePhotoLayout.frame(for: photo, in: size)
+        let progress = min(1, abs(drag.width) / max(1, size.width * 0.55))
+        let feedbackProgress = flying ? 0 : min(1, abs(drag.width) / singleSwipeThreshold(for: rect.width))
+        let tilt = reduceMotion ? 0 : 10 * progress * (drag.width < 0 ? -1 : 1)
+        return ZStack {
+            if let incoming {
+                singlePhotoPoster(incoming, size: size)
+                    .scaleEffect(flying || reduceMotion ? 1 : GallerySinglePhotoLayout.incomingScale)
+                    .opacity(flying ? 1 : progress * 0.55)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            PhotoSwipeActions(width: rect.width, offset: drag.width, progress: feedbackProgress)
+            PhotoReviewMedia(
+                item: photo,
+                active: (!photo.isVideo || isCurrent)
+                    && actions == nil && !showsInfo && !manager && !showsComments && shareFile == nil,
+                showsVideoPoster: true,
+                posterCache: thumbnailCache
+            )
+            .frame(width: rect.width, height: rect.height)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay { PhotoSwipeTint(isLeft: drag.width < 0, progress: feedbackProgress) }
+            .rotationEffect(.degrees(tilt))
+            .offset(drag)
+            .opacity(flying && reduceMotion ? 0 : 1)
+            .contentShape(Rectangle())
+            .modifier(PhotoHorizontalDrag(
+                isEnabled: isCurrent && !pinchInProgress && !hasPinchTransition && !flying && undoDestination == nil,
+                update: { updateSingleSwipe($0, state: $1, photo: photo, size: size) }
+            ))
+        }
+    }
+
+    private func singlePhotoPoster(_ photo: PhotoMapItem, size: CGSize) -> some View {
+        let rect = GallerySinglePhotoLayout.frame(for: photo, in: size)
+        return PhotoAssetThumbnail(item: photo, aspectRatio: photo.galleryAspectRatio, cache: thumbnailCache)
+            .frame(width: rect.width, height: rect.height)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func singleSwipeThreshold(for width: CGFloat) -> CGFloat {
+        max(36, min(88, width * 0.28))
+    }
+
+    private func updateSingleSwipe(_ translation: CGSize, state: UIGestureRecognizer.State,
+                                   photo: PhotoMapItem, size: CGSize) {
+        guard photo.id == currentID, !isSingleSwipeFlying, !pinchInProgress, !hasPinchTransition,
+              undoDestination == nil else { return }
+        switch state {
+        case .began, .changed:
+            singleSwipeDrag = CGSize(width: translation.width, height: translation.height * 0.1)
+        case .ended:
+            let rect = GallerySinglePhotoLayout.frame(for: photo, in: size)
+            guard singleSwipeDrag != .zero, abs(translation.width) >= singleSwipeThreshold(for: rect.width),
+                  abs(translation.width) > abs(translation.height) * 1.2 else {
+                resetSingleSwipe()
+                return
+            }
+            let photos = browsing
+            guard let index = photos.firstIndex(where: { $0.id == photo.id }) else {
+                resetSingleSwipe()
+                return
+            }
+            let left = translation.width < 0
+            let incoming = GallerySinglePhotoLayout.destination(in: photos, after: index, swipingLeft: left)
+            guard left || incoming != nil else {
+                resetSingleSwipe()
+                return
+            }
+
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            withAnimation(.easeOut(duration: 0.17), completionCriteria: .removed) {
+                isSingleSwipeFlying = true
+                onSwipeBackdropChange(incoming)
+                if !reduceMotion {
+                    let edge = size.width / 2 + rect.width / 2 + rect.height * 0.09 + 2
+                    singleSwipeDrag.width = left ? -edge : edge
+                    singleSwipeDrag.height += size.height * 0.025
+                }
+            } completion: {
+                finishSingleSwipe(photo, incoming: incoming, index: index, left: left)
+            }
+        case .cancelled, .failed:
+            resetSingleSwipe()
+        default:
+            break
+        }
+    }
+
+    private func finishSingleSwipe(_ photo: PhotoMapItem, incoming: PhotoMapItem?, index: Int, left: Bool) {
+        guard isSingleSwipeFlying else { return }
+        do {
+            if left { try review.stage([photo]) }
+        } catch {
+            resetSingleSwipe()
+            message = error.localizedDescription
+            return
+        }
+
+        let photos = browsing
+        let destination = incoming.flatMap { candidate in photos.first { $0.id == candidate.id } }
+            ?? (photos.isEmpty ? nil : photos[min(index, photos.count - 1)])
+        if !left, let destination, destination.id != photo.id { onRightSwipe(photo) }
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            // Keep the incoming photo visible while the vertical pager moves to its page.
+            singleSwipeHandoff = destination
+            showPhoto(destination?.id ?? "")
+            onSwipeBackdropChange(nil)
+            isSingleSwipeFlying = false
+            singleSwipeDrag = .zero
+        }
+    }
+
+    private func resetSingleSwipe() {
+        withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.8)) {
+            onSwipeBackdropChange(nil)
+            isSingleSwipeFlying = false
+            singleSwipeDrag = .zero
+        }
+    }
+
+    private func showPhoto(_ id: String) {
+        currentID = id
+        if start.browsesBySwiping { pageID = id.isEmpty ? nil : id }
+        onCurrentItemChange(id)
     }
 
     private var singlePhotoChrome: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button { dismiss() } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 17, weight: .bold))
-                    .frame(width: 44, height: 44)
-                    .background(.black.opacity(0.38), in: Circle())
-            }
-            .accessibilityLabel("返回单列照片")
             Spacer(minLength: 20)
             HStack(alignment: .bottom, spacing: 16) {
                 VStack(alignment: .leading, spacing: 7) {
                     Text(session.user?.nickname ?? "我")
                         .font(.system(size: 18, weight: .bold))
-                    HStack(spacing: 5) {
-                        Text(item?.date?.formatted(
-                            .dateTime.year().month().day().hour().minute()
-                                .locale(Locale(identifier: "zh_CN"))) ?? "拍摄时间未知")
-                        Text("·")
-                        Text(fileSizeLabel)
-                    }
-                    .font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
                     Text(place)
                         .font(.system(size: 14))
                         .lineLimit(2)
@@ -2625,14 +3804,6 @@ private struct LocalPhotoViewer: View {
         .padding(.trailing, 4)
         .padding(.top, 8)
         .padding(.bottom, 115)
-    }
-
-    private var fileSizeLabel: String {
-        guard let item else { return "大小未知" }
-        if let bytes = fileSizes[item.id] {
-            return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-        }
-        return unavailableFileSizes.contains(item.id) ? "大小暂不可用" : "计算大小中…"
     }
 
     private var socialRail: some View {
@@ -2749,7 +3920,7 @@ private struct LocalPhotoViewer: View {
         let next = index + delta
         if browsing.indices.contains(next) {
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.28)) {
-                currentID = browsing[next].id
+                showPhoto(browsing[next].id)
             }
         }
     }
@@ -2761,7 +3932,6 @@ private struct LocalPhotoViewer: View {
             let count = targets.count
             try review.stage(targets)
             feedback = "已暂存 \(count) 项，系统原片仍保留；可撤销或在清单复核。"
-            if start.batchIDs.isEmpty { move(1) }
         } catch { message = error.localizedDescription }
     }
 }

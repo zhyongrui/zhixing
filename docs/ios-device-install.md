@@ -11,9 +11,20 @@
 3. 确认 Bundle Identifier 是 `app.zhixing.ios`，Xcode 能为所选 Team 和这台设备取得有效的 provisioning profile。开发 profile 必须包含当前 iPhone 的 UDID。
 4. 如 Xcode 报“找不到开发团队/描述文件/设备不在 profile 中”，先核对实际 Team、Bundle ID、设备注册和 profile，再安装。证书存在不代表该 App 和设备已有可用描述文件；证书名称里的字符串也不一定是本次构建使用的 Team ID。
 
-开发证书显示名括号内的标识不一定等于 Team ID。遇到签名错误时，从 Xcode 的 Signing & Capabilities 和构建产物中的描述文件核对 Team，并确认描述文件包含连接的设备。
+#### 本机当前签名配置（2026-11-23）
 
-profile 是临时开发描述文件，过期后必须让 Xcode 重新生成/更新 profile 并重新构建；到期时间也可能因自动签名刷新而变化。可以用以下命令检查本机证书和构建产物的实际签名信息：
+这台开发 Mac 最近一次成功安装使用的是：
+
+- Bundle ID：`app.zhixing.ios`
+- `DEVELOPMENT_TEAM`：`AYTKJWBTH2`
+- 开发证书显示名：`Apple Development: 3106419588@qq.com (V3F89599VS)`
+- 自动生成的 profile：`iOS Team Provisioning Profile: app.zhixing.ios`
+- 当时 profile 包含的 iPhone UDID：`00008150-000C08EE1441401C`
+- 当时 profile 到期时间：**2026-11-27 15:18:45 CST**
+
+这里曾把证书显示名末尾的 `V3F89599VS` 误当作 `DEVELOPMENT_TEAM`。该值不是上述成功构建所用的 Team ID；显式使用 `DEVELOPMENT_TEAM=V3F89599VS` 时，Xcode 找不到对应的账号/profile，于是报没有该 Team 的账号或 `app.zhixing.ios` 描述文件。改用本机自动签名配置实际使用的 `AYTKJWBTH2` 后，Xcode 为该 Bundle ID 和连接的 iPhone 生成了包含设备 UDID 的开发 profile，签名、安装成功。因此遇到同类错误时，应从 Xcode 的 Signing & Capabilities 和构建产物中的签名/profile 核对 Team，不要仅凭钥匙串证书名称猜 Team ID。
+
+profile 是临时开发描述文件，以上到期时间之后必须让 Xcode 重新生成/更新 profile 并重新构建；到期时间也可能因自动签名刷新而变化。可以用以下命令检查本机证书和构建产物的实际签名信息：
 
 ```sh
 # 可用的开发证书；括号内标识不能单独作为 DEVELOPMENT_TEAM 的依据
@@ -24,7 +35,7 @@ codesign -dv --verbose=4 '/tmp/zhixing-device-build/Build/Products/Debug-iphoneo
 security cms -D -i '/tmp/zhixing-device-build/Build/Products/Debug-iphoneos/知行.app/embedded.mobileprovision' | plutil -p - | rg 'TeamIdentifier|Name|ExpirationDate|ProvisionedDevices'
 ```
 
-命令行构建可显式指定团队。通用情况下不要照抄占位值；Team ID 必须和 Xcode 中可用的开发团队及 profile 相符。可按下面命令构建：
+命令行构建可显式指定团队。通用情况下不要照抄占位值；Team ID 必须和 Xcode 中可用的开发团队及 profile 相符。本机当前配置可按下面命令构建：
 
 ```sh
 xcodebuild \
@@ -34,8 +45,8 @@ xcodebuild \
   -destination 'id=<当前 iPhone 的 UDID>' \
   -derivedDataPath /tmp/zhixing-device-build \
   CODE_SIGN_STYLE=Automatic \
-  DEVELOPMENT_TEAM='<你的开发团队 ID>' \
-  APP_API_BASE='<已验证的 API HTTPS 地址>' \
+  DEVELOPMENT_TEAM=AYTKJWBTH2 \
+  APP_API_BASE=https://101.42.37.194 \
   build
 ```
 
@@ -66,6 +77,8 @@ xcodebuild \
 
 若目前没有确认可用的真机 API 地址，先停止在“待配置 API”状态：可以构建供本地检查，但地图、登录、注册等网络功能不会在手机上正常工作。不要自行把 `localhost` 换成未经核实的 IP；HTTPS 证书也必须对该主机名或 IP 有效。
 
+上面的 `https://101.42.37.194` 是本机最近一次真机安装前实际检查并成功返回 `{"ok":true}` 的 API 地址。它只代表当时检查结果；每次安装仍要按本节步骤确认服务和手机网络当前可达。
+
 ### 3. 确认安装对象
 
 确认 iPhone 已连接、已配对，并已开启 Developer Mode：
@@ -87,6 +100,29 @@ xcrun devicectl device install app \
 ```sh
 xcrun devicectl device process launch \
   --device '<当前 iPhone 的 UDID>' \
+  app.zhixing.ios
+```
+
+本机最近一次成功安装使用的设备 UDID 是 `00008150-000C08EE1441401C`。构建、安装、启动的完整命令如下（API 地址和签名 profile 使用前仍需按上文检查）：
+
+```sh
+xcodebuild \
+  -project apps/ios/Zhixing.xcodeproj \
+  -scheme Zhixing \
+  -configuration Debug \
+  -destination 'id=00008150-000C08EE1441401C' \
+  -derivedDataPath /tmp/zhixing-device-build \
+  CODE_SIGN_STYLE=Automatic \
+  DEVELOPMENT_TEAM=AYTKJWBTH2 \
+  APP_API_BASE=https://101.42.37.194 \
+  build
+
+xcrun devicectl device install app \
+  --device 00008150-000C08EE1441401C \
+  /tmp/zhixing-device-build/Build/Products/Debug-iphoneos/知行.app
+
+xcrun devicectl device process launch \
+  --device 00008150-000C08EE1441401C \
   app.zhixing.ios
 ```
 

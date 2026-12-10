@@ -53,7 +53,12 @@ final class PhotoReviewStore {
     private var exclusionsByID: [String: PhotoExclusion] = [:]
     private var writable = true
     private let fileURL: URL
-    private var undoBatches: [[String]] = []
+    private struct UndoBatch {
+        let id = UUID()
+        let photoIDs: [String]
+    }
+
+    private var undoBatches: [UndoBatch] = []
     private(set) var deletedIDs = Set<String>()
     private(set) var isDeleting = false
     private(set) var libraryRevision = 0
@@ -61,9 +66,11 @@ final class PhotoReviewStore {
 
     var pending: [PhotoMapItem] { records.pending }
     var exclusions: [PhotoExclusion] { records.exclusions }
-    var canUndo: Bool {
-        !isDeleting && undoBatches.contains { batch in batch.contains { pendingIDs.contains($0) } }
+    private var undoBatchIndex: Int? {
+        undoBatches.lastIndex { batch in batch.photoIDs.contains { pendingIDs.contains($0) } }
     }
+    var pendingUndoBatchID: UUID? { undoBatchIndex.map { undoBatches[$0].id } }
+    var canUndo: Bool { !isDeleting && undoBatchIndex != nil }
 
     init(directory: URL? = nil) {
         let directory = directory ?? URL.applicationSupportDirectory.appending(path: "PhotoReview", directoryHint: .isDirectory)
@@ -108,7 +115,7 @@ final class PhotoReviewStore {
         let added = items.filter { !deletedIDs.contains($0.id) && ids.insert($0.id).inserted }
         next.pending.append(contentsOf: added)
         try commit(next)
-        if !added.isEmpty { undoBatches.append(added.map(\.id)) }
+        if !added.isEmpty { undoBatches.append(UndoBatch(photoIDs: added.map(\.id))) }
     }
 
     func unstage(_ ids: Set<String>) throws {
@@ -118,10 +125,13 @@ final class PhotoReviewStore {
         try commit(next)
     }
 
-    func undo() throws {
-        guard let index = undoBatches.lastIndex(where: { batch in batch.contains { pendingIDs.contains($0) } }) else { return }
-        try unstage(Set(undoBatches[index]))
+    @discardableResult
+    func undo() throws -> Set<String> {
+        guard let index = undoBatchIndex else { return [] }
+        let restored = Set(undoBatches[index].photoIDs).intersection(pendingIDs)
+        try unstage(restored)
         undoBatches.removeSubrange(index...)
+        return restored
     }
 
     func exclude(_ items: [PhotoMapItem], place: String) throws {
@@ -313,7 +323,6 @@ struct PhotoReviewManager: View {
                 .buttonStyle(PhotoToolbarButtonStyle())
                 .disabled(!store.canUndo || store.isDeleting)
                 .accessibilityLabel("撤销上次待删除")
-
                 Button { requestDelete() } label: {
                     PhotoToolbarIcon(.trash, isEnabled: canUseTrash)
                         .overlay(alignment: .topTrailing) {
@@ -726,6 +735,7 @@ struct PhotoReviewMedia: View {
     let item: PhotoMapItem
     var active = true
     var showsVideoPoster = false
+    var posterCache: PhotoThumbnailCache? = nil
     @Environment(\.displayScale) private var scale
     @Environment(\.scenePhase) private var scenePhase
     @State private var image: UIImage?
@@ -748,8 +758,8 @@ struct PhotoReviewMedia: View {
                         Text("请检查相册权限和网络；iCloud 原片可能需要下载。").font(.caption).multilineTextAlignment(.center)
                         Button("重试") { retry += 1 }.buttonStyle(.bordered)
                     }.padding().foregroundStyle(.white)
-                } else if item.isVideo && showsVideoPoster {
-                    PhotoAssetThumbnail(item: item, aspectRatio: item.galleryAspectRatio)
+                } else if (item.isVideo && showsVideoPoster) || posterCache != nil {
+                    PhotoAssetThumbnail(item: item, aspectRatio: item.galleryAspectRatio, cache: posterCache)
                         .frame(width: min(geometry.size.width, geometry.size.height * item.galleryAspectRatio),
                                height: min(geometry.size.height, geometry.size.width / item.galleryAspectRatio))
                 } else {
@@ -822,36 +832,12 @@ enum PhotoLibraryImages {
                     options.resizeMode = fast ? .fast : .exact
                     options.isNetworkAccessAllowed = allowsNetwork && !fast
                     return manager.requestImage(for: asset, targetSize: targetSize, contentMode: contentMode, options: options) { image, info in
-                        let failed = info?[PHImageCancelledKey] as? Bool == true || info?[PHImageErrorKey] != nil
-                        let needsDownload = image == nil && !options.isNetworkAccessAllowed
-                            && info?[PHImageResultIsInCloudKey] as? Bool == true
-                        if failed || needsDownload {
-                            Task { @MainActor in request.finish(nil) }
-                            return
-                        }
                         guard fast || info?[PHImageResultIsDegradedKey] as? Bool != true else { return }
                         Task { @MainActor in request.finish(image) }
                     }
                 }
             }
         } onCancel: { Task { @MainActor in request.cancel() } }
-    }
-
-    static func thumbnail(id: String, targetSize: CGSize, isVideo: Bool) async -> UIImage? {
-        await withTaskGroup(of: UIImage?.self) { group in
-            group.addTask {
-                if let result = await image(id: id, targetSize: targetSize) { return result }
-                guard isVideo, !Task.isCancelled else { return nil }
-                return await image(id: id, targetSize: targetSize, contentMode: .aspectFit)
-            }
-            group.addTask {
-                try? await Task.sleep(for: .seconds(15))
-                return nil
-            }
-            let result = await group.next() ?? nil
-            group.cancelAll()
-            return result
-        }
     }
 
     static func player(id: String) async -> AVPlayer? {
