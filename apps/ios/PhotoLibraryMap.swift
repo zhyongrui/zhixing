@@ -3192,28 +3192,40 @@ private struct PhotoSwipeSurface<Content: View>: View {
 
 private struct PhotoHorizontalDrag: ViewModifier {
     let isEnabled: Bool
+    var allowsVerticalScrollSimultaneously = true
     let update: (CGSize, UIGestureRecognizer.State) -> Void
 
     func body(content: Content) -> some View {
         if #available(iOS 18, *) {
-            content.gesture(PhotoHorizontalPan(isEnabled: isEnabled, update: update))
+            content.gesture(PhotoHorizontalPan(isEnabled: isEnabled,
+                                               allowsVerticalScrollSimultaneously: allowsVerticalScrollSimultaneously,
+                                               update: update))
+        } else if allowsVerticalScrollSimultaneously {
+            content.simultaneousGesture(horizontalDrag)
         } else {
-            content.simultaneousGesture(DragGesture(minimumDistance: 24, coordinateSpace: .global)
-                .onChanged { value in
-                    guard isEnabled, abs(value.translation.width) > abs(value.translation.height) * 1.2 else { return }
-                    update(value.translation, .changed)
-                }
-                .onEnded { value in update(value.translation, .ended) })
+            content.gesture(horizontalDrag)
         }
+    }
+
+    private var horizontalDrag: some Gesture {
+        DragGesture(minimumDistance: 24, coordinateSpace: .global)
+            .onChanged { value in
+                guard isEnabled, abs(value.translation.width) > abs(value.translation.height) * 1.2 else { return }
+                update(value.translation, .changed)
+            }
+            .onEnded { value in update(value.translation, .ended) }
     }
 }
 
 @available(iOS 18, *)
 private struct PhotoHorizontalPan: UIGestureRecognizerRepresentable {
     let isEnabled: Bool
+    let allowsVerticalScrollSimultaneously: Bool
     let update: (CGSize, UIGestureRecognizer.State) -> Void
 
-    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
+        Coordinator(allowsVerticalScrollSimultaneously: allowsVerticalScrollSimultaneously)
+    }
 
     func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
         let pan = UIPanGestureRecognizer()
@@ -3225,6 +3237,7 @@ private struct PhotoHorizontalPan: UIGestureRecognizerRepresentable {
 
     func updateUIGestureRecognizer(_ recognizer: UIPanGestureRecognizer, context: Context) {
         recognizer.isEnabled = isEnabled
+        context.coordinator.allowsVerticalScrollSimultaneously = allowsVerticalScrollSimultaneously
     }
 
     func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
@@ -3233,6 +3246,12 @@ private struct PhotoHorizontalPan: UIGestureRecognizerRepresentable {
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var allowsVerticalScrollSimultaneously: Bool
+
+        init(allowsVerticalScrollSimultaneously: Bool) {
+            self.allowsVerticalScrollSimultaneously = allowsVerticalScrollSimultaneously
+        }
+
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
             let velocity = pan.velocity(in: pan.view?.window)
@@ -3241,7 +3260,7 @@ private struct PhotoHorizontalPan: UIGestureRecognizerRepresentable {
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-            other.view is UIScrollView && other is UIPanGestureRecognizer
+            allowsVerticalScrollSimultaneously && other.view is UIScrollView && other is UIPanGestureRecognizer
         }
     }
 }
@@ -3486,11 +3505,9 @@ private struct LocalPhotoViewer: View {
         .onChange(of: isSingleSwipeFlying || singleSwipeHandoff != nil || pinchInProgress || singleSwipeDrag != .zero) { _, busy in
             onSwipeBusyChange(busy)
         }
-        .onChange(of: undoDestination?.id) { _, id in
-            guard let id, let undoDestination else { return }
-            singleSwipeDrag = .zero
-            singleSwipeHandoff = undoDestination
-            showPhoto(id)
+        .onChange(of: undoDestination?.id) { _, _ in
+            guard let undoDestination else { return }
+            alignSinglePhotoPager(to: undoDestination)
         }
         .onDisappear {
             if isSingleSwipeFlying { onSwipeBackdropChange(nil) }
@@ -3550,11 +3567,11 @@ private struct LocalPhotoViewer: View {
             }.presentationDetents([.medium, .large])
         }
         .onChange(of: browsing) { old, new in
-            guard !isSingleSwipeFlying, !new.contains(where: { $0.id == currentID }) else { return }
+            guard !isSingleSwipeFlying, undoDestination == nil,
+                  !new.contains(where: { $0.id == currentID }) else { return }
             let index = old.firstIndex { $0.id == currentID } ?? 0
             singleSwipeDrag = .zero
-            singleSwipeHandoff = nil
-            showPhoto(new.isEmpty ? "" : new[min(index, new.count - 1)].id)
+            alignSinglePhotoPager(to: new.isEmpty ? nil : new[min(index, new.count - 1)])
         }
         .alert("地点照片", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("知道了", role: .cancel) { message = nil }
@@ -3564,7 +3581,7 @@ private struct LocalPhotoViewer: View {
     private func singlePhotoContent(size: CGSize) -> some View {
         ZStack {
             singlePhotoPager(size: size)
-                .opacity(hasPinchTransition || undoDestination != nil ? 0 : 1)
+                .opacity(hasPinchTransition || (undoDestination != nil && !reduceMotion) ? 0 : 1)
                 .allowsHitTesting(undoDestination == nil)
                 .accessibilityHidden(hasPinchTransition || undoDestination != nil)
             if undoDestination != nil { undoPhotos?(size) }
@@ -3603,12 +3620,14 @@ private struct LocalPhotoViewer: View {
         let incoming = currentIndex.flatMap {
             GallerySinglePhotoLayout.destination(in: photos, after: $0, swipingLeft: singleSwipeDrag.width < 0)
         }
+        let handoffID = singleSwipeHandoff?.id
+        let loadedHandoffID = photos.contains(where: { $0.id == handoffID }) ? handoffID : nil
         return ScrollViewReader { scroll in
             ZStack {
                 ScrollView(.vertical) {
                     LazyVStack(spacing: 0) {
                         ForEach(photos) { photo in
-                            let awaitsHandoff = singleSwipeHandoff?.id == photo.id
+                            let awaitsHandoff = loadedHandoffID == photo.id
                             singlePhotoPage(photo, incoming: photo.id == currentID ? incoming : nil, size: size)
                                 .frame(width: size.width, height: size.height)
                                 .onGeometryChange(for: Bool.self) { geometry in
@@ -3621,12 +3640,13 @@ private struct LocalPhotoViewer: View {
                     }
                     .scrollTargetLayout()
                 }
+                .frame(width: size.width, height: size.height)
                 .coordinateSpace(name: "singlePhotoPager")
                 .scrollIndicators(.hidden)
                 .scrollTargetBehavior(.paging)
                 .scrollPosition(id: Binding(get: { pageID }, set: { id in
-                    if !isSingleSwipeFlying && singleSwipeHandoff == nil { pageID = id }
-                }))
+                    if !isSingleSwipeFlying && singleSwipeHandoff == nil && undoDestination == nil { pageID = id }
+                }), anchor: .top)
                 .opacity(singleSwipeHandoff == nil ? 1 : 0)
                 .allowsHitTesting(!isSingleSwipeFlying && singleSwipeHandoff == nil)
                 .accessibilityHidden(singleSwipeHandoff != nil)
@@ -3637,13 +3657,16 @@ private struct LocalPhotoViewer: View {
                         .accessibilityHidden(true)
                 }
             }
-            .task(id: singleSwipeHandoff?.id) {
-                guard let id = singleSwipeHandoff?.id else { return }
-                try? await Task.sleep(for: .milliseconds(120))
-                guard !Task.isCancelled, singleSwipeHandoff?.id == id else { return }
-                scroll.scrollTo(id, anchor: .top)
-                try? await Task.sleep(for: .milliseconds(120))
-                if !Task.isCancelled, singleSwipeHandoff?.id == id { singleSwipeHandoff = nil }
+            .task(id: loadedHandoffID) {
+                guard let id = loadedHandoffID else { return }
+                // Insertion can change the lazy stack's estimated offset. Keep the poster
+                // visible until the destination page reports that it fills the viewport.
+                while !Task.isCancelled, singleSwipeHandoff?.id == id {
+                    var transaction = Transaction(animation: nil)
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) { scroll.scrollTo(id, anchor: .top) }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
             }
         }
     }
@@ -3681,6 +3704,7 @@ private struct LocalPhotoViewer: View {
             .contentShape(Rectangle())
             .modifier(PhotoHorizontalDrag(
                 isEnabled: isCurrent && !pinchInProgress && !hasPinchTransition && !flying && undoDestination == nil,
+                allowsVerticalScrollSimultaneously: false,
                 update: { updateSingleSwipe($0, state: $1, photo: photo, size: size) }
             ))
         }
@@ -3706,8 +3730,7 @@ private struct LocalPhotoViewer: View {
             singleSwipeDrag = CGSize(width: translation.width, height: translation.height * 0.1)
         case .ended:
             let rect = GallerySinglePhotoLayout.frame(for: photo, in: size)
-            guard singleSwipeDrag != .zero, abs(translation.width) >= singleSwipeThreshold(for: rect.width),
-                  abs(translation.width) > abs(translation.height) * 1.2 else {
+            guard singleSwipeDrag != .zero, abs(translation.width) >= singleSwipeThreshold(for: rect.width) else {
                 resetSingleSwipe()
                 return
             }
@@ -3759,9 +3782,7 @@ private struct LocalPhotoViewer: View {
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
         withTransaction(transaction) {
-            // Keep the incoming photo visible while the vertical pager moves to its page.
-            singleSwipeHandoff = destination
-            showPhoto(destination?.id ?? "")
+            alignSinglePhotoPager(to: destination)
             onSwipeBackdropChange(nil)
             isSingleSwipeFlying = false
             singleSwipeDrag = .zero
@@ -3780,6 +3801,11 @@ private struct LocalPhotoViewer: View {
         currentID = id
         if start.browsesBySwiping { pageID = id.isEmpty ? nil : id }
         onCurrentItemChange(id)
+    }
+
+    private func alignSinglePhotoPager(to photo: PhotoMapItem?) {
+        if start.browsesBySwiping { singleSwipeHandoff = photo }
+        showPhoto(photo?.id ?? "")
     }
 
     private var singlePhotoChrome: some View {
