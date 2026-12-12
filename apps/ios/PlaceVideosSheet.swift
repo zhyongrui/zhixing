@@ -3,6 +3,7 @@ import UIKit
 
 struct PlaceVideosSheet: View {
     let place: PlacePin
+    let wishButton: WishPlaceButton
 
     @State private var detail: PlaceDetail?
     @State private var errorMessage: String?
@@ -33,6 +34,9 @@ struct PlaceVideosSheet: View {
             }
             .navigationTitle(place.name)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { wishButton }
+            }
             .task(id: place.id) { await loadDetail() }
         }
     }

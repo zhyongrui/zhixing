@@ -215,6 +215,9 @@ struct PhotoLibraryMapScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
     let model: PhotoLibraryMapModel
+    let wishes: [PlacePin]
+    let wishFocus: MapFocus?
+    let onSelectWish: (PlacePin) -> Void
     @State private var review = PhotoReviewStore()
     @State private var selectedItems: PhotoGallerySelection?
     @State private var showsReviewManager = false
@@ -222,24 +225,25 @@ struct PhotoLibraryMapScreen: View {
     private var visibleItems: [PhotoMapItem] { model.items.filter { !review.isExcluded($0) && !review.deletedIDs.contains($0.id) } }
 
     var body: some View {
-        PhotoLibraryMapView(items: visibleItems) { items in
+        PhotoLibraryMapView(items: visibleItems, wishes: wishes, wishFocus: wishFocus,
+                            onSelectWish: onSelectWish) { items in
             selectedItems = PhotoGallerySelection(items: items)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea()
         .overlay {
             switch model.phase {
-            case .denied, .restricted:
+            case .denied where wishes.isEmpty, .restricted where wishes.isEmpty:
                 permissionState
                     .padding(16)
                     .frame(maxWidth: 380)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
                     .padding(.horizontal, 20)
-            case .loaded where model.items.isEmpty:
+            case .loaded where model.items.isEmpty && wishes.isEmpty:
                 emptyMap
                     .padding(.horizontal, 20)
                     .allowsHitTesting(false)
-            case .loading, .loaded:
+            case .loading, .loaded, .denied, .restricted:
                 EmptyView()
             }
         }
@@ -349,6 +353,9 @@ private struct PhotoGallerySelection: Identifiable {
 
 private struct PhotoLibraryMapView: UIViewRepresentable {
     let items: [PhotoMapItem]
+    let wishes: [PlacePin]
+    let wishFocus: MapFocus?
+    let onSelectWish: (PlacePin) -> Void
     let onSelect: ([PhotoMapItem]) -> Void
 
     func makeUIView(context: Context) -> MKMapView {
@@ -367,13 +374,26 @@ private struct PhotoLibraryMapView: UIViewRepresentable {
     func updateUIView(_ map: MKMapView, context: Context) {
         context.coordinator.onSelect = onSelect
         let coordinator = context.coordinator
+        coordinator.onSelectWish = onSelectWish
+        if coordinator.wishes != wishes {
+            coordinator.wishes = wishes
+            map.removeAnnotations(map.annotations.compactMap { $0 as? WishMapAnnotation })
+            map.addAnnotations(wishes.map(WishMapAnnotation.init))
+        }
+        if let wishFocus, coordinator.lastWishFocusID != wishFocus.id {
+            coordinator.lastWishFocusID = wishFocus.id
+            coordinator.didFit = true
+            let coordinate = CLLocationCoordinate2D(latitude: wishFocus.place.lat, longitude: wishFocus.place.lng)
+            map.setRegion(MKCoordinateRegion(center: coordinate, latitudinalMeters: 12_000,
+                                             longitudinalMeters: 12_000), animated: true)
+        }
         guard coordinator.items != items else { return }
         coordinator.items = items
         if !coordinator.didFit, !items.isEmpty {
             coordinator.didFit = true
             DispatchQueue.main.async {
                 guard coordinator.items == items else { return }
-                fit(map: map, items: items)
+                if coordinator.lastWishFocusID == nil { fit(map: map, items: items) }
                 coordinator.updateClusters(on: map)
             }
         } else {
@@ -409,6 +429,9 @@ private struct PhotoLibraryMapView: UIViewRepresentable {
 
     final class Coordinator: NSObject, MKMapViewDelegate {
         var onSelect: ([PhotoMapItem]) -> Void
+        var onSelectWish: ((PlacePin) -> Void)?
+        var wishes: [PlacePin] = []
+        var lastWishFocusID: UUID?
         var didFit = false
         var items: [PhotoMapItem] = [] {
             didSet {
@@ -557,6 +580,18 @@ private struct PhotoLibraryMapView: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+            if let wish = annotation as? WishMapAnnotation {
+                let identifier = "wish-map-pin"
+                let marker = mapView.dequeueReusableAnnotationView(withIdentifier: identifier) as? MKMarkerAnnotationView
+                    ?? MKMarkerAnnotationView(annotation: wish, reuseIdentifier: identifier)
+                marker.annotation = wish
+                marker.markerTintColor = UIColor(BrandTheme.cinnabar)
+                marker.glyphImage = UIImage(systemName: "heart.fill")
+                marker.displayPriority = .required
+                marker.titleVisibility = .adaptive
+                marker.accessibilityLabel = "\(wish.place.name)，想去"
+                return marker
+            }
             guard let annotation = annotation as? PhotoMapAnnotation else { return nil }
             let view = mapView.dequeueReusableAnnotationView(
                 withIdentifier: PhotoMapAnnotationView.reuseIdentifier, for: annotation) as! PhotoMapAnnotationView
@@ -566,11 +601,26 @@ private struct PhotoLibraryMapView: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
+            if let wish = view.annotation as? WishMapAnnotation {
+                onSelectWish?(wish.place)
+                mapView.deselectAnnotation(wish, animated: false)
+                return
+            }
             guard let annotation = view.annotation as? PhotoMapAnnotation else { return }
             onSelect(annotation.items)
             mapView.deselectAnnotation(annotation, animated: false)
         }
     }
+}
+
+private final class WishMapAnnotation: NSObject, MKAnnotation {
+    let place: PlacePin
+    var title: String? { place.name }
+    var coordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: place.lat, longitude: place.lng)
+    }
+
+    init(_ place: PlacePin) { self.place = place }
 }
 
 private final class PhotoMapAnnotation: NSObject, MKAnnotation {

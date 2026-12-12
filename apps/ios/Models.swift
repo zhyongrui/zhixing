@@ -1,6 +1,6 @@
 import Foundation
 
-struct PlacePin: Decodable, Identifiable, Hashable {
+struct PlacePin: Codable, Identifiable, Hashable {
     let id: String
     let name: String
     let level: String

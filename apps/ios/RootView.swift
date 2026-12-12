@@ -24,7 +24,8 @@ struct RootView: View {
             } else {
                 ZStack {
                     if session.isSignedIn {
-                        MapScreen()
+                        MapScreen(accountID: session.user?.id)
+                            .id(session.user?.id)
                             .tint(BrandTheme.pine)
                     } else {
                         RegistrationView()

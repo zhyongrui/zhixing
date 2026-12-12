@@ -2,6 +2,26 @@ import MapKit
 import SwiftUI
 
 struct MapScreen: View {
+    @AppStorage private var savedWishData: Data
+    @State private var showWishes = false
+    @State private var showWishPins = true
+    @State private var journeyFocus: MapFocus?
+    @State private var wishNotice: WishNotice?
+    @State private var pendingJourneyPlace: PlacePin?
+
+    init(accountID: String?) {
+        _savedWishData = AppStorage(
+            wrappedValue: Data(), accountID.map { "wishPlaces.\($0)" } ?? "wishPlaces.unavailable")
+        canSaveWishes = accountID != nil
+    }
+
+    private let canSaveWishes: Bool
+
+    private var wishes: [PlacePin] {
+        guard canSaveWishes else { return [] }
+        return (try? JSONDecoder().decode([PlacePin].self, from: savedWishData)) ?? []
+    }
+
     @State private var layer: MapLayer = .knowledge
     @State private var hasOpenedPhotoMap = false
     @State private var photoLibrary = PhotoLibraryMapModel()
@@ -20,7 +40,12 @@ struct MapScreen: View {
     var body: some View {
         ZStack(alignment: .top) {
             if hasOpenedPhotoMap {
-                PhotoLibraryMapScreen(model: photoLibrary)
+                PhotoLibraryMapScreen(
+                    model: photoLibrary,
+                    wishes: showWishPins ? wishes : [],
+                    wishFocus: journeyFocus,
+                    onSelectWish: { selection = .wish($0) }
+                )
                     .opacity(layer == .journey ? 1 : 0)
                     .allowsHitTesting(layer == .journey)
                     .accessibilityHidden(layer != .journey)
@@ -63,7 +88,7 @@ struct MapScreen: View {
                             .shadow(color: BrandTheme.ink.opacity(0.15), radius: 12, y: 5)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("搜索有视频的地点")
+                    .accessibilityLabel("搜索地点")
                 }
                 .padding(.top, 12)
                 .padding(.horizontal, 16)
@@ -98,16 +123,38 @@ struct MapScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .top) {
-            HStack(spacing: 6) {
-                layerButton(.knowledge, symbol: "play.rectangle.fill", title: "知", accessibilityTitle: "知，视频地图")
-                layerButton(.journey, symbol: "figure.walk", title: "行", accessibilityTitle: "行，相册照片地图")
+            VStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    layerButton(.knowledge, symbol: "play.rectangle.fill", title: "知", accessibilityTitle: "知，视频地图")
+                    layerButton(.journey, symbol: "figure.walk", title: "行", accessibilityTitle: "行，相册照片地图")
+                }
+                .fixedSize()
+                .padding(5)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().stroke(.white.opacity(0.7)))
+                .shadow(color: BrandTheme.ink.opacity(0.15), radius: 12, y: 5)
+                if layer == .journey {
+                    Button { showWishes = true } label: {
+                        Label("想去 · \(wishes.count)", systemImage: "heart.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(BrandTheme.cinnabar)
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 44)
+                            .background(.regularMaterial, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
-            .fixedSize()
-            .padding(5)
-            .background(.regularMaterial, in: Capsule())
-            .overlay(Capsule().stroke(.white.opacity(0.7)))
-            .shadow(color: BrandTheme.ink.opacity(0.15), radius: 12, y: 5)
             .padding(.top, 12)
+        }
+        .overlay(alignment: .bottom) {
+            wishFeedback { focusJourney($0) }
+                .padding(.bottom, 68)
+        }
+        .task(id: wishNotice?.id) {
+            guard let id = wishNotice?.id else { return }
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            if wishNotice?.id == id { wishNotice = nil }
         }
         .overlay {
             if showWelcome {
@@ -127,11 +174,34 @@ struct MapScreen: View {
         .task {
             await loadPlaces()
         }
-        .sheet(item: $selection) { selection in
+        .sheet(item: $selection, onDismiss: openPendingJourneyPlace) { selection in
             Group {
                 switch selection {
                 case let .place(place):
-                    PlaceVideosSheet(place: place)
+                    PlaceVideosSheet(place: place, wishButton: wishButton(for: place))
+                        .safeAreaInset(edge: .bottom) {
+                            wishFeedback { place in
+                                pendingJourneyPlace = place
+                                self.selection = nil
+                            }
+                        }
+                case let .wish(place):
+                    NavigationStack {
+                        List {
+                            if let parent = parentName(for: place) { Text(parent) }
+                            if place.linkCount > 0 {
+                                NavigationLink("看相关视频") {
+                                    PlaceVideosSheet(place: place, wishButton: wishButton(for: place))
+                                }
+                            }
+                            Button("移除想去", role: .destructive) {
+                                toggleWish(place)
+                                self.selection = nil
+                            }
+                        }
+                        .navigationTitle(place.name)
+                        .navigationBarTitleDisplayMode(.inline)
+                    }
                 case let .nearbyPlaces(places):
                     NearbyPlacesSheet(places: places) { place in
                         self.selection = .place(place)
@@ -141,12 +211,119 @@ struct MapScreen: View {
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
-        .sheet(isPresented: $showKnowledgeSearch, onDismiss: openSearchResult) {
-            KnowledgePlaceSearch(places: visiblePlaces, allPlaces: places) { place in
+        .sheet(isPresented: $showKnowledgeSearch, onDismiss: {
+            openPendingJourneyPlace()
+            openSearchResult()
+        }) {
+            KnowledgePlaceSearch(places: places, wishButton: wishButton(for:)) { place in
                 pendingSearchPlace = place
                 showKnowledgeSearch = false
             }
+            .safeAreaInset(edge: .bottom) {
+                wishFeedback { place in
+                    pendingJourneyPlace = place
+                    showKnowledgeSearch = false
+                }
+            }
         }
+        .sheet(isPresented: $showWishes, onDismiss: openPendingJourneyPlace) {
+            NavigationStack {
+                List {
+                    Toggle("在地图上显示", isOn: $showWishPins)
+                    if wishes.isEmpty {
+                        ContentUnavailableView("还没有想去的地点", systemImage: "heart",
+                                               description: Text("在「知」看视频或搜索地点时，点一下「想去」。"))
+                    }
+                    ForEach(wishes) { place in
+                        Button {
+                            pendingJourneyPlace = place
+                            showWishes = false
+                        } label: {
+                            Label {
+                                VStack(alignment: .leading) {
+                                    Text(place.name)
+                                    if let parent = parentName(for: place) {
+                                        Text(parent).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                            } icon: {
+                                Image(systemName: "heart.fill").foregroundStyle(BrandTheme.cinnabar)
+                            }
+                        }
+                    }
+                }
+                .navigationTitle("想去")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("完成") { showWishes = false } }
+            }
+            .presentationDetents([.medium, .large])
+        }
+    }
+
+    private func parentName(for place: PlacePin) -> String? {
+        places.first { $0.id == place.parentId }?.name
+    }
+
+    private func wishButton(for place: PlacePin) -> WishPlaceButton {
+        WishPlaceButton(placeName: place.name, isSaved: wishes.contains { $0.id == place.id }) {
+            toggleWish(place)
+        }
+    }
+
+    private func toggleWish(_ place: PlacePin) {
+        guard canSaveWishes else { return }
+        var updated = wishes
+        let removedIndex = updated.firstIndex { $0.id == place.id }
+        if let removedIndex {
+            updated.remove(at: removedIndex)
+        } else {
+            updated.insert(place, at: 0)
+        }
+        guard let data = try? JSONEncoder().encode(updated) else { return }
+        savedWishData = data
+        wishNotice = WishNotice(place: place, removedIndex: removedIndex)
+    }
+
+    @ViewBuilder
+    private func wishFeedback(onLocate: @escaping (PlacePin) -> Void) -> some View {
+        if let notice = wishNotice {
+            HStack(spacing: 12) {
+                Text(notice.removedIndex == nil ? "已加入想去" : "已移除想去")
+                if let index = notice.removedIndex {
+                    Button("撤销") {
+                        var updated = wishes
+                        guard !updated.contains(where: { $0.id == notice.place.id }) else { return }
+                        updated.insert(notice.place, at: min(index, updated.count))
+                        if let data = try? JSONEncoder().encode(updated) { savedWishData = data }
+                        wishNotice = nil
+                    }
+                } else {
+                    Button("去地图看") {
+                        wishNotice = nil
+                        onLocate(notice.place)
+                    }
+                }
+            }
+            .font(.subheadline.weight(.semibold))
+            .padding(.horizontal, 16)
+            .frame(minHeight: 44)
+            .background(.regularMaterial, in: Capsule())
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+        }
+    }
+
+    private func openPendingJourneyPlace() {
+        guard let place = pendingJourneyPlace else { return }
+        pendingJourneyPlace = nil
+        focusJourney(place)
+    }
+
+    private func focusJourney(_ place: PlacePin) {
+        showWishPins = true
+        hasOpenedPhotoMap = true
+        layer = .journey
+        journeyFocus = MapFocus(place: place)
     }
 
     @MainActor
@@ -201,18 +378,20 @@ struct MapScreen: View {
 }
 private enum MapLayer { case knowledge, journey }
 
-private struct MapFocus {
+struct MapFocus {
     let id = UUID()
     let place: PlacePin
 }
 
 private enum MapSelection: Identifiable {
     case place(PlacePin)
+    case wish(PlacePin)
     case nearbyPlaces([PlacePin])
 
     var id: String {
         switch self {
         case let .place(place): "place:\(place.id)"
+        case let .wish(place): "wish:\(place.id)"
         case .nearbyPlaces: "nearbyPlaces"
         }
     }
@@ -513,7 +692,7 @@ private final class PlaceAnnotation: NSObject, MKAnnotation {
 
 private struct KnowledgePlaceSearch: View {
     let places: [PlacePin]
-    let allPlaces: [PlacePin]
+    let wishButton: (PlacePin) -> WishPlaceButton
     let onPick: (PlacePin) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -529,6 +708,7 @@ private struct KnowledgePlaceSearch: View {
         let term = normalized(query.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !term.isEmpty else { return [] }
         return places.filter { place in
+            CLLocationCoordinate2DIsValid(.init(latitude: place.lat, longitude: place.lng)) &&
             ([place.name] + (aliases[place.name] ?? [])).contains {
                 normalized($0).contains(term)
             }
@@ -575,33 +755,33 @@ private struct KnowledgePlaceSearch: View {
                         .frame(maxHeight: .infinity)
                 } else if results.isEmpty {
                     ContentUnavailableView("没有找到地点", systemImage: "magnifyingglass",
-                                           description: Text("这个地点暂时没有视频"))
+                                           description: Text("地点库暂未收录匹配的地点"))
                         .frame(maxHeight: .infinity)
                 } else {
                     List(results) { place in
-                        Button { onPick(place) } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "play.rectangle.fill")
-                                    .font(.title3)
-                                    .foregroundStyle(BrandTheme.cinnabar)
-                                    .frame(width: 32)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(place.name)
-                                        .font(.body.weight(.semibold))
-                                        .foregroundStyle(BrandTheme.ink)
-                                    Text(resultSubtitle(for: place))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                        HStack {
+                            Button { onPick(place) } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: place.linkCount > 0 ? "play.rectangle.fill" : "mappin.and.ellipse")
+                                        .font(.title3)
+                                        .foregroundStyle(BrandTheme.cinnabar)
+                                        .frame(width: 32)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(place.name)
+                                            .font(.body.weight(.semibold))
+                                            .foregroundStyle(BrandTheme.ink)
+                                        Text(resultSubtitle(for: place))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
                                 }
-                                Spacer()
-                                Image(systemName: "location")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.tertiary)
+                                .padding(.vertical, 5)
+                                .contentShape(Rectangle())
                             }
-                            .padding(.vertical, 5)
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                            wishButton(place)
                         }
-                        .buttonStyle(.plain)
                     }
                     .scrollDismissesKeyboard(.interactively)
                     .scrollContentBackground(.hidden)
@@ -630,9 +810,9 @@ private struct KnowledgePlaceSearch: View {
     }
 
     private func resultSubtitle(for place: PlacePin) -> String {
-        let count = "\(place.linkCount) 个视频"
+        let count = place.linkCount > 0 ? "\(place.linkCount) 个视频" : "暂无视频"
         guard let parentId = place.parentId,
-              let parent = allPlaces.first(where: { $0.id == parentId }) else { return count }
+              let parent = places.first(where: { $0.id == parentId }) else { return count }
         return "\(parent.name) · \(count)"
     }
 }
@@ -662,4 +842,29 @@ private struct NearbyPlacesSheet: View {
             .navigationBarTitleDisplayMode(.inline)
         }
     }
+}
+
+
+struct WishPlaceButton: View {
+    let placeName: String
+    let isSaved: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(isSaved ? "已想去" : "想去", systemImage: isSaved ? "heart.fill" : "heart")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(isSaved ? BrandTheme.cinnabar : BrandTheme.pine)
+                .frame(minHeight: 44)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(placeName)，\(isSaved ? "已想去" : "想去")")
+        .accessibilityHint(isSaved ? "从想去清单移除" : "添加到想去清单")
+    }
+}
+
+private struct WishNotice {
+    let id = UUID()
+    let place: PlacePin
+    let removedIndex: Int?
 }
